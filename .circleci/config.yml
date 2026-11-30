@@ -45,7 +45,7 @@ references:
             echo "Version: ${ONLYOFFICE_VERSION}"
             echo "URL:     ${ONLYOFFICE_TAR_URL}"
 
-            # Fail-fast check: ensure tarball exists before spending runner minutes
+            # Fail-fast check: ensure tarball exists before spending runner minutes..
             HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -I "${ONLYOFFICE_TAR_URL}" || true)
             if [ "$HTTP_STATUS" != "200" ] && [ "$HTTP_STATUS" != "302" ]; then
               echo "======================================================================"
