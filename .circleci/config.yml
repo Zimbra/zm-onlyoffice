@@ -17,17 +17,17 @@ references:
   when_develop_workflow: &when_develop_workflow
     and:
       - not: << pipeline.parameters.compile_tarball >>
-      - equal: [ << pipeline.git.branch >>, "develop" ]
-      - not:
-          equal: [ api, << pipeline.trigger_source >> ]
+      - or:
+          - equal: [ << pipeline.git.branch >>, "develop" ]
+          - equal: [ << pipeline.git.branch >>, "zimbra/master" ]
 
   when_non_develop_workflow: &when_non_develop_workflow
     and:
       - not: << pipeline.parameters.compile_tarball >>
-      - or:
-          - equal: [ api, << pipeline.trigger_source >> ]
-          - not:
-              equal: [ << pipeline.git.branch >>, "develop" ]
+      - not:
+          or:
+            - equal: [ << pipeline.git.branch >>, "develop" ]
+            - equal: [ << pipeline.git.branch >>, "zimbra/master" ]
 
   checkout_job_steps: &checkout_job_steps
     steps:
@@ -46,15 +46,14 @@ references:
             echo "URL:     ${ONLYOFFICE_TAR_URL}"
 
             # Fail-fast check: ensure tarball exists before spending runner minutes..
-            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -I "${ONLYOFFICE_TAR_URL}" || true)
-            if [ "$HTTP_STATUS" != "200" ] && [ "$HTTP_STATUS" != "302" ]; then
+            if ! curl --fail --silent --show-error --location --head "${ONLYOFFICE_TAR_URL}" > /dev/null; then
               echo "======================================================================"
-              echo "ERROR: Tarball not reachable at ${ONLYOFFICE_TAR_URL} (HTTP ${HTTP_STATUS})"
+              echo "ERROR: Tarball not reachable at ${ONLYOFFICE_TAR_URL}"
               echo "Please run the on-demand 'compile_onlyoffice_tarball' workflow first!"
               echo "======================================================================"
               exit 1
             fi
-            echo "Tarball verified successfully (HTTP ${HTTP_STATUS})."
+            echo "Tarball is available."
 
             git clone -b develop --single-branch https://github.com/Zimbra/zm-pkg-tool.git ~/zm-pkg-tool
             git clone -b master --single-branch https://${GITHUB_ACCESS_TOKEN}:@github.com/Zimbra/zm-nexus.git ~/zm-nexus
@@ -81,7 +80,7 @@ references:
             echo "=== Modified Makefile.build for Ubuntu develop-snapshot ==="
             grep pkg-release Makefile.build
 
-            make -f Makefile.build ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}"
+            make -f Makefile.build ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
 
             mv Makefile.build.orig Makefile.build
           no_output_timeout: 30m
@@ -91,6 +90,7 @@ references:
             echo "Using PLATFORM_TAG=${PLATFORM_TAG}"
             mkdir -p build/dist_workspace/${PLATFORM_TAG}
             find build/dist/ -type f -name "*.deb" -exec mv {} build/dist_workspace/${PLATFORM_TAG}/ \;
+            find build/dist_workspace/${PLATFORM_TAG}/ -type f -name "*.deb" | grep -q .
             ls -la build/dist_workspace/${PLATFORM_TAG}/
       - store_artifacts:
           path: build/dist_workspace
@@ -113,7 +113,7 @@ references:
             echo "=== Modified Makefile.build for CentOS/Rocky develop-snapshot ==="
             grep pkg-release Makefile.build
 
-            make -f Makefile.build ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}"
+            make -f Makefile.build ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
 
             mv Makefile.build.orig Makefile.build
           no_output_timeout: 30m
@@ -123,6 +123,7 @@ references:
             echo "Using PLATFORM_TAG=${PLATFORM_TAG}"
             mkdir -p build/dist_workspace/${PLATFORM_TAG}
             find build/dist/ -type f -name "*.x86_64.rpm" -exec mv {} build/dist_workspace/${PLATFORM_TAG}/ \;
+            find build/dist_workspace/${PLATFORM_TAG}/ -type f -name "*.x86_64.rpm" | grep -q .
             ls -la build/dist_workspace/${PLATFORM_TAG}/
       - store_artifacts:
           path: build/dist_workspace
@@ -140,7 +141,7 @@ references:
           name: Creating Packages (Standard release)
           command: |
             source release.env
-            make -f Makefile.build ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}"
+            make -f Makefile.build ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
           no_output_timeout: 30m
       - run:
           name: Isolate artifacts into platform-specific directory
@@ -148,6 +149,7 @@ references:
             echo "Using PLATFORM_TAG=${PLATFORM_TAG}"
             mkdir -p build/dist_workspace/${PLATFORM_TAG}
             find build/dist/ -type f \( -name "*.deb" -o -name "*.x86_64.rpm" \) -exec mv {} build/dist_workspace/${PLATFORM_TAG}/ \;
+            find build/dist_workspace/${PLATFORM_TAG}/ -type f \( -name "*.deb" -o -name "*.x86_64.rpm" \) | grep -q .
             ls -la build/dist_workspace/${PLATFORM_TAG}/
       - store_artifacts:
           path: build/dist_workspace
@@ -190,7 +192,7 @@ references:
           command: |
             zip -r $CIRCLE_PROJECT_REPONAME.zip build/dist_workspace
             ZIP_FILE_PATH="$CIRCLE_PROJECT_USERNAME/$CIRCLE_PROJECT_REPONAME/$CIRCLE_BRANCH-$CIRCLE_BUILD_NUM/archives/$CIRCLE_PROJECT_REPONAME.zip"
-            curl -X PUT "$OCI_PAR_URL$ZIP_FILE_PATH" -T $CIRCLE_PROJECT_REPONAME.zip
+            curl --fail --silent --show-error --upload-file "$CIRCLE_PROJECT_REPONAME.zip" "${OCI_PAR_URL%/}/$ZIP_FILE_PATH"
             echo "artifacts uploaded to $ZIP_FILE_PATH"
 
 ############################################################################
@@ -201,6 +203,8 @@ jobs:
   compile_onlyoffice_tarball:
     working_directory: ~/zm-onlyoffice
     shell: /bin/bash -eo pipefail
+    environment:
+      ONLYOFFICE_VERSION_OVERRIDE: "<< pipeline.parameters.override_version_tag >>"
     docker:
       - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-22.04
         auth:
@@ -213,9 +217,9 @@ jobs:
           name: Build OnlyOffice Tarball From Source
           no_output_timeout: 10h
           command: |
+            : "${OCI_PAR_URL:?OCI_PAR_URL is required for tarball upload}"
             chmod +x scripts/build_onlyoffice_tarball.sh
-            OVERRIDE="<< pipeline.parameters.override_version_tag >>"
-            bash scripts/build_onlyoffice_tarball.sh "${OVERRIDE}" "u14" "linux_64"
+            bash scripts/build_onlyoffice_tarball.sh "${ONLYOFFICE_VERSION_OVERRIDE}" "u14" "linux_64"
       - store_artifacts:
           path: build/dist_tarball
 
@@ -445,11 +449,7 @@ workflows:
   non-develop-workflow:
     when: *when_non_develop_workflow
     jobs:
-      - generate:
-          type: approval
       - checkout:
-          requires:
-            - generate
           context:
             - docker-dev-registry
             - nexus-dev-artifactory
