@@ -32,33 +32,48 @@ references:
   checkout_job_steps: &checkout_job_steps
     steps:
       - checkout
+
       - run:
           name: Validate Tarball Availability and Checkout Dependencies
           command: |
+            set -euo pipefail
+
             if [ ! -f "release.env" ]; then
-              echo "ERROR: release.env file missing from repository root!"
+              echo "ERROR: release.env file missing from repository root."
               exit 1
             fi
+
             source release.env
 
-            echo "=== Validating OnlyOffice Tarball URL from release.env ==="
-            echo "Version: ${ONLYOFFICE_VERSION}"
-            echo "URL:     ${ONLYOFFICE_TAR_URL}"
+            : "${ONLYOFFICE_VERSION:?ONLYOFFICE_VERSION is missing}"
+            : "${ONLYOFFICE_TAR_URL:?ONLYOFFICE_TAR_URL is missing}"
 
-            # Fail-fast check: ensure tarball exists before spending runner minutes..
-            if ! curl --fail --silent --show-error --location --head "${ONLYOFFICE_TAR_URL}" > /dev/null; then
-              echo "======================================================================"
-              echo "ERROR: Tarball not reachable at ${ONLYOFFICE_TAR_URL}"
-              echo "Please run the on-demand 'compile_onlyoffice_tarball' workflow first!"
-              echo "======================================================================"
+            echo "=========================================="
+            echo "OnlyOffice Packaging Configuration"
+            echo "Version : ${ONLYOFFICE_VERSION}"
+            echo "Tarball : ${ONLYOFFICE_TAR_URL}"
+            echo "=========================================="
+
+            if ! curl --fail --silent --show-error --location --head \
+                "${ONLYOFFICE_TAR_URL}" > /dev/null; then
+              echo "ERROR: OnlyOffice tarball is not accessible."
+              echo "Please verify release.env or run the tarball compilation workflow."
               exit 1
             fi
-            echo "Tarball is available."
+
+            echo "Tarball availability verified."
 
             git clone -b develop --single-branch https://github.com/Zimbra/zm-pkg-tool.git ~/zm-pkg-tool
-            git clone -b master --single-branch https://${GITHUB_ACCESS_TOKEN}:@github.com/Zimbra/zm-nexus.git ~/zm-nexus
+
+            : "${GITHUB_ACCESS_TOKEN:?GITHUB_ACCESS_TOKEN is not set}"
+
+            git clone -b master --single-branch \
+              "https://${GITHUB_ACCESS_TOKEN}:@github.com/Zimbra/zm-nexus.git" ~/zm-nexus
+
             chmod +x ~/zm-pkg-tool/pkg-build.pl
+
             echo "BUILD_NO=$CIRCLE_BUILD_NUM" > config.build
+
       - persist_to_workspace:
           root: ..
           paths:
@@ -66,140 +81,245 @@ references:
             - zm-pkg-tool
             - zm-nexus
 
-  # --- Develop Packaging Steps (Ubuntu develop-snapshot) ---
+  # Develop packaging: Ubuntu
   build_and_isolate_ubuntu: &build_and_isolate_ubuntu
     steps:
       - attach_workspace:
           at: ..
+
       - run:
           name: Creating Packages (Ubuntu develop-snapshot)
+          no_output_timeout: 30m
           command: |
+            set -euo pipefail
             source release.env
+
             cp Makefile.build Makefile.build.orig
+            restore_makefile() {
+              if [ -f Makefile.build.orig ]; then
+                mv Makefile.build.orig Makefile.build
+              fi
+            }
+            trap restore_makefile EXIT
+
             sed -i 's|--pkg-release=1 |--pkg-release=1~develop-snapshot |' Makefile.build
+
             echo "=== Modified Makefile.build for Ubuntu develop-snapshot ==="
             grep pkg-release Makefile.build
 
-            make -f Makefile.build ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
+            make -f Makefile.build \
+              ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" \
+              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
 
-            mv Makefile.build.orig Makefile.build
-          no_output_timeout: 30m
       - run:
-          name: Isolate artifacts into platform-specific directory
+          name: Isolate and Verify Ubuntu Package
           command: |
+            set -euo pipefail
+
             echo "Using PLATFORM_TAG=${PLATFORM_TAG}"
-            mkdir -p build/dist_workspace/${PLATFORM_TAG}
-            find build/dist/ -type f -name "*.deb" -exec mv {} build/dist_workspace/${PLATFORM_TAG}/ \;
-            find build/dist_workspace/${PLATFORM_TAG}/ -type f -name "*.deb" | grep -q .
-            ls -la build/dist_workspace/${PLATFORM_TAG}/
+
+            OUTPUT_DIR="build/dist_workspace/${PLATFORM_TAG}"
+            mkdir -p "$OUTPUT_DIR"
+
+            find build/dist/ -type f -name "*.deb" -exec mv {} "$OUTPUT_DIR/" \;
+
+            if ! find "$OUTPUT_DIR" -maxdepth 1 -type f -name "*.deb" | grep -q .; then
+              echo "ERROR: No Debian package generated for ${PLATFORM_TAG}."
+              exit 1
+            fi
+
+            echo "Generated packages:"
+            ls -lh "$OUTPUT_DIR"
+
       - store_artifacts:
           path: build/dist_workspace
+
       - persist_to_workspace:
           root: ..
           paths:
             - zm-onlyoffice/build/dist_workspace
 
-  # --- Develop Packaging Steps (CentOS/Rocky develop-snapshot) ---
+  # Develop packaging: CentOS/Rocky
   build_and_isolate_c8c9: &build_and_isolate_c8c9
     steps:
       - attach_workspace:
           at: ..
+
       - run:
           name: Creating Packages (CentOS/Rocky develop-snapshot)
+          no_output_timeout: 30m
           command: |
+            set -euo pipefail
             source release.env
+
             cp Makefile.build Makefile.build.orig
+            restore_makefile() {
+              if [ -f Makefile.build.orig ]; then
+                mv Makefile.build.orig Makefile.build
+              fi
+            }
+            trap restore_makefile EXIT
+
             sed -i 's|--pkg-release=1 |--pkg-release=1_develop_snapshot |' Makefile.build
+
             echo "=== Modified Makefile.build for CentOS/Rocky develop-snapshot ==="
             grep pkg-release Makefile.build
 
-            make -f Makefile.build ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
+            make -f Makefile.build \
+              ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" \
+              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
 
-            mv Makefile.build.orig Makefile.build
-          no_output_timeout: 30m
       - run:
-          name: Isolate artifacts into platform-specific directory
+          name: Isolate and Verify RPM Package
           command: |
+            set -euo pipefail
+
             echo "Using PLATFORM_TAG=${PLATFORM_TAG}"
-            mkdir -p build/dist_workspace/${PLATFORM_TAG}
-            find build/dist/ -type f -name "*.x86_64.rpm" -exec mv {} build/dist_workspace/${PLATFORM_TAG}/ \;
-            find build/dist_workspace/${PLATFORM_TAG}/ -type f -name "*.x86_64.rpm" | grep -q .
-            ls -la build/dist_workspace/${PLATFORM_TAG}/
+
+            OUTPUT_DIR="build/dist_workspace/${PLATFORM_TAG}"
+            mkdir -p "$OUTPUT_DIR"
+
+            find build/dist/ -type f -name "*.x86_64.rpm" -exec mv {} "$OUTPUT_DIR/" \;
+
+            if ! find "$OUTPUT_DIR" -maxdepth 1 -type f -name "*.x86_64.rpm" | grep -q .; then
+              echo "ERROR: No RPM package generated for ${PLATFORM_TAG}."
+              exit 1
+            fi
+
+            echo "Generated packages:"
+            ls -lh "$OUTPUT_DIR"
+
       - store_artifacts:
           path: build/dist_workspace
+
       - persist_to_workspace:
           root: ..
           paths:
             - zm-onlyoffice/build/dist_workspace
 
-  # --- Non-Develop Packaging Steps (Standard release) ---
+  # Non-develop packaging
   build_creation_steps_non_develop: &build_creation_steps_non_develop
     steps:
       - attach_workspace:
           at: ..
+
       - run:
           name: Creating Packages (Standard release)
-          command: |
-            source release.env
-            make -f Makefile.build ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
           no_output_timeout: 30m
-      - run:
-          name: Isolate artifacts into platform-specific directory
           command: |
+            set -euo pipefail
+            source release.env
+
+            make -f Makefile.build \
+              ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" \
+              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
+
+      - run:
+          name: Isolate and Verify Platform Packages
+          command: |
+            set -euo pipefail
+
             echo "Using PLATFORM_TAG=${PLATFORM_TAG}"
-            mkdir -p build/dist_workspace/${PLATFORM_TAG}
-            find build/dist/ -type f \( -name "*.deb" -o -name "*.x86_64.rpm" \) -exec mv {} build/dist_workspace/${PLATFORM_TAG}/ \;
-            find build/dist_workspace/${PLATFORM_TAG}/ -type f \( -name "*.deb" -o -name "*.x86_64.rpm" \) | grep -q .
-            ls -la build/dist_workspace/${PLATFORM_TAG}/
+
+            OUTPUT_DIR="build/dist_workspace/${PLATFORM_TAG}"
+            mkdir -p "$OUTPUT_DIR"
+
+            find build/dist/ -type f \
+              \( -name "*.deb" -o -name "*.x86_64.rpm" \) \
+              -exec mv {} "$OUTPUT_DIR/" \;
+
+            if ! find "$OUTPUT_DIR" -maxdepth 1 -type f \
+              \( -name "*.deb" -o -name "*.x86_64.rpm" \) | grep -q .; then
+              echo "ERROR: No package generated for ${PLATFORM_TAG}."
+              exit 1
+            fi
+
+            echo "Generated packages:"
+            ls -lh "$OUTPUT_DIR"
+
       - store_artifacts:
           path: build/dist_workspace
+
       - persist_to_workspace:
           root: ..
           paths:
             - zm-onlyoffice/build/dist_workspace
 
-  # --- Nexus Publish Steps ---
+  # Nexus publishing
   publish_packages_job_steps: &publish_packages_job_steps
     steps:
       - attach_workspace:
           at: ..
+
       - run:
           name: Publish package artifacts to Nexus
           command: |
-            sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y curl
+            set -euo pipefail
+
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y curl
+
             mkdir -p build/dist_flat
+
             while IFS= read -r f; do
               tag="$(basename "$(dirname "$f")")"
               mkdir -p "build/dist_flat/${tag}"
               cp "$f" "build/dist_flat/${tag}/"
-            done < <(find build/dist_workspace/ -type f \( -name "*.deb" -o -name "*.x86_64.rpm" \))
+            done < <(find build/dist_workspace/ -type f \
+              \( -name "*.deb" -o -name "*.x86_64.rpm" \))
 
             echo "=== Flat dist ready for Nexus upload ==="
             find build/dist_flat -type f | sort
 
+            if ! find build/dist_flat -type f | grep -q .; then
+              echo "ERROR: No packages available for Nexus publishing."
+              exit 1
+            fi
+
             bash ../zm-nexus/scripts/publish-packages-to-nexus.sh "build/dist_flat"
 
-  # --- S3 / OCI Bucket Upload Steps ---
+  # OCI upload
   upload_s3_job_steps: &upload_s3_job_steps
     docker:
-      - image: 'cimg/python:3.10'
+      - image: cimg/python:3.10
     resource_class: small
+
     steps:
       - attach_workspace:
           at: ..
+
       - run:
-          name: Create a zip file for artifacts and upload them to the OCI bucket
+          name: Create and Upload Package Archive to OCI
           command: |
-            zip -r $CIRCLE_PROJECT_REPONAME.zip build/dist_workspace
+            set -euo pipefail
+
+            : "${OCI_PAR_URL:?OCI_PAR_URL is not set}"
+
+            if [ ! -d build/dist_workspace ]; then
+              echo "ERROR: Package workspace not found."
+              exit 1
+            fi
+
+            if ! find build/dist_workspace -type f \
+              \( -name "*.deb" -o -name "*.x86_64.rpm" \) | grep -q .; then
+              echo "ERROR: No Linux packages available for upload."
+              exit 1
+            fi
+
+            zip -r "$CIRCLE_PROJECT_REPONAME.zip" build/dist_workspace
+
             ZIP_FILE_PATH="$CIRCLE_PROJECT_USERNAME/$CIRCLE_PROJECT_REPONAME/$CIRCLE_BRANCH-$CIRCLE_BUILD_NUM/archives/$CIRCLE_PROJECT_REPONAME.zip"
-            curl --fail --silent --show-error --upload-file "$CIRCLE_PROJECT_REPONAME.zip" "${OCI_PAR_URL%/}/$ZIP_FILE_PATH"
-            echo "artifacts uploaded to $ZIP_FILE_PATH"
+
+            curl --fail --silent --show-error \
+              --connect-timeout 30 --max-time 1800 \
+              --upload-file "$CIRCLE_PROJECT_REPONAME.zip" \
+              "${OCI_PAR_URL%/}/$ZIP_FILE_PATH"
+
+            echo "Artifacts uploaded to $ZIP_FILE_PATH"
 
 ############################################################################
 jobs:
-  # ========================================================================
-  # ON-DEMAND ONLY JOB: 6-8 Hour Source Compilation to Produce .tar.gz
-  # ========================================================================
+  # On-demand source compilation - Part B, unchanged
   compile_onlyoffice_tarball:
     working_directory: ~/zm-onlyoffice
     shell: /bin/bash -eo pipefail
@@ -211,21 +331,25 @@ jobs:
           username: $DOCKER_USER
           password: $DOCKER_PASS
     resource_class: xlarge
+
     steps:
       - checkout
+
       - run:
           name: Build OnlyOffice Tarball From Source
           no_output_timeout: 10h
           command: |
             : "${OCI_PAR_URL:?OCI_PAR_URL is required for tarball upload}"
+
             chmod +x scripts/build_onlyoffice_tarball.sh
-            bash scripts/build_onlyoffice_tarball.sh "${ONLYOFFICE_VERSION_OVERRIDE}" "u14" "linux_64"
+
+            bash scripts/build_onlyoffice_tarball.sh \
+              "${ONLYOFFICE_VERSION_OVERRIDE}" "u14" "linux_64"
+
       - store_artifacts:
           path: build/dist_tarball
 
-  # ========================================================================
-  # REGULAR PACKAGING JOBS (10-15 mins)
-  # ========================================================================
+  # Checkout and dependency preparation
   checkout:
     working_directory: ~/zm-onlyoffice
     shell: /bin/bash -eo pipefail
@@ -237,7 +361,7 @@ jobs:
     resource_class: small
     <<: *checkout_job_steps
 
-  # Develop Packaging Jobs
+  # Develop Ubuntu jobs
   build_u24:
     working_directory: ~/zm-onlyoffice
     docker:
@@ -274,6 +398,7 @@ jobs:
       PLATFORM_TAG: u20
     <<: *build_and_isolate_ubuntu
 
+  # Develop CentOS/Rocky jobs
   build_c9:
     working_directory: ~/zm-onlyoffice
     docker:
@@ -309,7 +434,7 @@ jobs:
     resource_class: small
     <<: *publish_packages_job_steps
 
-  # Non-Develop Packaging Jobs
+  # Non-develop Ubuntu jobs
   build_u24_non_develop:
     working_directory: ~/zm-onlyoffice
     docker:
@@ -346,6 +471,7 @@ jobs:
       PLATFORM_TAG: u20
     <<: *build_creation_steps_non_develop
 
+  # Non-develop CentOS/Rocky jobs
   build_c9_non_develop:
     working_directory: ~/zm-onlyoffice
     docker:
@@ -370,6 +496,17 @@ jobs:
       PLATFORM_TAG: c8
     <<: *build_creation_steps_non_develop
 
+  publish_packages:
+    working_directory: ~/zm-onlyoffice
+    circleci_ip_ranges: true
+    docker:
+      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-22.04
+        auth:
+          username: $DOCKER_USER
+          password: $DOCKER_PASS
+    resource_class: small
+    <<: *publish_packages_job_steps
+
   upload_to_s3:
     working_directory: ~/zm-onlyoffice
     <<: *upload_s3_job_steps
@@ -378,14 +515,13 @@ jobs:
 workflows:
   version: 2
 
-  # ------------------------------------------------------------------------
-  # ON-DEMAND COMPILATION WORKFLOW (Invisible during regular PRs/pushes)
-  # ------------------------------------------------------------------------
+  # On-demand compilation workflow - Part B
   tarball-compilation-workflow:
     when: << pipeline.parameters.compile_tarball >>
     jobs:
       - hold_compilation_start:
           type: approval
+
       - compile_onlyoffice_tarball:
           requires:
             - hold_compilation_start
@@ -393,9 +529,7 @@ workflows:
             - docker-dev-registry
             - oracle
 
-  # ------------------------------------------------------------------------
-  # REGULAR DEVELOP WORKFLOW (10-15 min fast packaging)
-  # ------------------------------------------------------------------------
+  # Develop packaging workflow
   develop-workflow:
     when: *when_develop_workflow
     jobs:
@@ -403,31 +537,27 @@ workflows:
           context:
             - docker-dev-registry
             - nexus-dev-artifactory
+
       - build_u24:
-          requires:
-            - checkout
-          context:
-            - docker-dev-registry
+          requires: [checkout]
+          context: [docker-dev-registry]
+
       - build_u22:
-          requires:
-            - checkout
-          context:
-            - docker-dev-registry
+          requires: [checkout]
+          context: [docker-dev-registry]
+
       - build_u20:
-          requires:
-            - checkout
-          context:
-            - docker-dev-registry
+          requires: [checkout]
+          context: [docker-dev-registry]
+
       - build_c9:
-          requires:
-            - checkout
-          context:
-            - docker-dev-registry
+          requires: [checkout]
+          context: [docker-dev-registry]
+
       - build_c8:
-          requires:
-            - checkout
-          context:
-            - docker-dev-registry
+          requires: [checkout]
+          context: [docker-dev-registry]
+
       - hold_nexus_push:
           type: approval
           requires:
@@ -436,6 +566,7 @@ workflows:
             - build_u20
             - build_c9
             - build_c8
+
       - publish_packages:
           requires:
             - hold_nexus_push
@@ -443,9 +574,7 @@ workflows:
             - docker-dev-registry
             - nexus-dev-artifactory
 
-  # ------------------------------------------------------------------------
-  # REGULAR NON-DEVELOP WORKFLOW (Fast packaging with OCI Upload)
-  # ------------------------------------------------------------------------
+  # Non-develop packaging workflow
   non-develop-workflow:
     when: *when_non_develop_workflow
     jobs:
@@ -453,31 +582,27 @@ workflows:
           context:
             - docker-dev-registry
             - nexus-dev-artifactory
+
       - build_u24_non_develop:
-          requires:
-            - checkout
-          context:
-            - docker-dev-registry
+          requires: [checkout]
+          context: [docker-dev-registry]
+
       - build_u22_non_develop:
-          requires:
-            - checkout
-          context:
-            - docker-dev-registry
+          requires: [checkout]
+          context: [docker-dev-registry]
+
       - build_u20_non_develop:
-          requires:
-            - checkout
-          context:
-            - docker-dev-registry
+          requires: [checkout]
+          context: [docker-dev-registry]
+
       - build_c9_non_develop:
-          requires:
-            - checkout
-          context:
-            - docker-dev-registry
+          requires: [checkout]
+          context: [docker-dev-registry]
+
       - build_c8_non_develop:
-          requires:
-            - checkout
-          context:
-            - docker-dev-registry
+          requires: [checkout]
+          context: [docker-dev-registry]
+
       - upload_to_s3_hold:
           type: approval
           requires:
@@ -486,6 +611,7 @@ workflows:
             - build_u20_non_develop
             - build_c9_non_develop
             - build_c8_non_develop
+
       - upload_to_s3:
           context:
             - oracle
