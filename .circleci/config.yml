@@ -496,17 +496,6 @@ jobs:
       PLATFORM_TAG: c8
     <<: *build_creation_steps_non_develop
 
-  publish_packages:
-    working_directory: ~/zm-onlyoffice
-    circleci_ip_ranges: true
-    docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-22.04
-        auth:
-          username: $DOCKER_USER
-          password: $DOCKER_PASS
-    resource_class: small
-    <<: *publish_packages_job_steps
-
   upload_to_s3:
     working_directory: ~/zm-onlyoffice
     <<: *upload_s3_job_steps
