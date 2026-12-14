@@ -1,3 +1,4 @@
+
 version: 2.1
 
 ############################################################################
@@ -45,11 +46,18 @@ references:
 
             : "${ONLYOFFICE_VERSION:?ONLYOFFICE_VERSION is missing}"
             : "${ONLYOFFICE_TAR_URL:?ONLYOFFICE_TAR_URL is missing}"
+            : "${ONLYOFFICE_TAR_SHA256:?ONLYOFFICE_TAR_SHA256 is missing}"
+
+            if [[ ! "${ONLYOFFICE_TAR_SHA256}" =~ ^[a-fA-F0-9]{64}$ ]]; then
+              echo "ERROR: ONLYOFFICE_TAR_SHA256 must be exactly 64 hexadecimal characters."
+              exit 1
+            fi
 
             echo "=========================================="
             echo "OnlyOffice Packaging Configuration"
             echo "Version : ${ONLYOFFICE_VERSION}"
             echo "Tarball : ${ONLYOFFICE_TAR_URL}"
+            echo "SHA256 verification: enabled"
             echo "=========================================="
 
             if ! curl --fail --silent --show-error --location --head \
@@ -107,7 +115,7 @@ references:
 
             make -f Makefile.build \
               ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" \
-              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
+              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256}"
 
       - run:
           name: Isolate and Verify Ubuntu Package
@@ -121,13 +129,43 @@ references:
 
             find build/dist/ -type f -name "*.deb" -exec mv {} "$OUTPUT_DIR/" \;
 
-            if ! find "$OUTPUT_DIR" -maxdepth 1 -type f -name "*.deb" | grep -q .; then
+            mapfile -t PACKAGES < <(find "$OUTPUT_DIR" -maxdepth 1 -type f -name "*.deb")
+
+            if [ "${#PACKAGES[@]}" -eq 0 ]; then
               echo "ERROR: No Debian package generated for ${PLATFORM_TAG}."
               exit 1
             fi
 
             echo "Generated packages:"
             ls -lh "$OUTPUT_DIR"
+
+      - run:
+          name: Install and Verify Ubuntu Package
+          command: |
+            set -euo pipefail
+
+            mapfile -t PACKAGES < <(
+              find "build/dist_workspace/${PLATFORM_TAG}" \
+                -maxdepth 1 -type f -name "*.deb"
+            )
+
+            if [ "${#PACKAGES[@]}" -ne 1 ]; then
+              echo "ERROR: Expected exactly one Debian package."
+              exit 1
+            fi
+
+            PACKAGE="${PACKAGES[0]}"
+
+            echo "Installing package: $PACKAGE"
+            sudo dpkg -i "$PACKAGE"
+
+            echo "Verifying installed OnlyOffice files..."
+
+            test -d /opt/zimbra/onlyoffice
+            test -x /opt/zimbra/onlyoffice/bin/jq
+            test -f /opt/zimbra/onlyoffice/bin/zmonlyofficeconfig
+
+            echo "Package installation and file verification successful."
 
       - store_artifacts:
           path: build/dist_workspace
@@ -165,7 +203,7 @@ references:
 
             make -f Makefile.build \
               ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" \
-              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
+              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256}"
 
       - run:
           name: Isolate and Verify RPM Package
@@ -179,13 +217,45 @@ references:
 
             find build/dist/ -type f -name "*.x86_64.rpm" -exec mv {} "$OUTPUT_DIR/" \;
 
-            if ! find "$OUTPUT_DIR" -maxdepth 1 -type f -name "*.x86_64.rpm" | grep -q .; then
+            mapfile -t PACKAGES < <(
+              find "$OUTPUT_DIR" -maxdepth 1 -type f -name "*.x86_64.rpm"
+            )
+
+            if [ "${#PACKAGES[@]}" -eq 0 ]; then
               echo "ERROR: No RPM package generated for ${PLATFORM_TAG}."
               exit 1
             fi
 
             echo "Generated packages:"
             ls -lh "$OUTPUT_DIR"
+
+      - run:
+          name: Install and Verify CentOS/Rocky Package
+          command: |
+            set -euo pipefail
+
+            mapfile -t PACKAGES < <(
+              find "build/dist_workspace/${PLATFORM_TAG}" \
+                -maxdepth 1 -type f -name "*.x86_64.rpm"
+            )
+
+            if [ "${#PACKAGES[@]}" -ne 1 ]; then
+              echo "ERROR: Expected exactly one RPM package."
+              exit 1
+            fi
+
+            PACKAGE="${PACKAGES[0]}"
+
+            echo "Installing package: $PACKAGE"
+            sudo rpm -Uvh --replacepkgs "$PACKAGE"
+
+            echo "Verifying installed OnlyOffice files..."
+
+            test -d /opt/zimbra/onlyoffice
+            test -x /opt/zimbra/onlyoffice/bin/jq
+            test -f /opt/zimbra/onlyoffice/bin/zmonlyofficeconfig
+
+            echo "Package installation and file verification successful."
 
       - store_artifacts:
           path: build/dist_workspace
@@ -210,7 +280,7 @@ references:
 
             make -f Makefile.build \
               ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" \
-              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
+              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256}"
 
       - run:
           name: Isolate and Verify Platform Packages
@@ -226,14 +296,64 @@ references:
               \( -name "*.deb" -o -name "*.x86_64.rpm" \) \
               -exec mv {} "$OUTPUT_DIR/" \;
 
-            if ! find "$OUTPUT_DIR" -maxdepth 1 -type f \
-              \( -name "*.deb" -o -name "*.x86_64.rpm" \) | grep -q .; then
+            mapfile -t PACKAGES < <(
+              find "$OUTPUT_DIR" -maxdepth 1 -type f \
+                \( -name "*.deb" -o -name "*.x86_64.rpm" \)
+            )
+
+            if [ "${#PACKAGES[@]}" -eq 0 ]; then
               echo "ERROR: No package generated for ${PLATFORM_TAG}."
+              exit 1
+            fi
+
+            if [ "${#PACKAGES[@]}" -ne 1 ]; then
+              echo "ERROR: Expected exactly one package for ${PLATFORM_TAG}."
               exit 1
             fi
 
             echo "Generated packages:"
             ls -lh "$OUTPUT_DIR"
+
+      - run:
+          name: Install and Verify Generated Package
+          command: |
+            set -euo pipefail
+
+            mapfile -t PACKAGES < <(
+              find "build/dist_workspace/${PLATFORM_TAG}" \
+                -maxdepth 1 -type f \
+                \( -name "*.deb" -o -name "*.x86_64.rpm" \)
+            )
+
+            if [ "${#PACKAGES[@]}" -ne 1 ]; then
+              echo "ERROR: Expected exactly one package for ${PLATFORM_TAG}."
+              exit 1
+            fi
+
+            PACKAGE="${PACKAGES[0]}"
+
+            case "$PACKAGE" in
+              *.deb)
+                echo "Installing Debian package: $PACKAGE"
+                sudo dpkg -i "$PACKAGE"
+                ;;
+              *.rpm)
+                echo "Installing RPM package: $PACKAGE"
+                sudo rpm -Uvh --replacepkgs "$PACKAGE"
+                ;;
+              *)
+                echo "ERROR: Unsupported package format: $PACKAGE"
+                exit 1
+                ;;
+            esac
+
+            echo "Verifying installed OnlyOffice files..."
+
+            test -d /opt/zimbra/onlyoffice
+            test -x /opt/zimbra/onlyoffice/bin/jq
+            test -f /opt/zimbra/onlyoffice/bin/zmonlyofficeconfig
+
+            echo "Package installation and file verification successful."
 
       - store_artifacts:
           path: build/dist_workspace
