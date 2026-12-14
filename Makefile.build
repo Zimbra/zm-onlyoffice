@@ -3,8 +3,6 @@
 
 SHELL = bash
 
-SHA512 = sha512sum
-
 OS = $(shell cat /etc/os-release | grep '^NAME' | cut -d'=' -f2 | cut -d'"' -f2)
 
 .PHONY: all clean downloads validate-config stage-zimbra-onlyoffice-pkg zimbra-onlyoffice-pkg
@@ -28,7 +26,16 @@ validate-config:
 		echo "ERROR: ONLY_OFFICE_URL is not configured."; \
 		exit 1; \
 	fi
+	@if [ -z "$(ONLY_OFFICE_SHA256)" ]; then \
+		echo "ERROR: ONLY_OFFICE_SHA256 is required. SHA256 verification cannot be skipped."; \
+		exit 1; \
+	fi
+	@if ! echo "$(ONLY_OFFICE_SHA256)" | grep -Eq '^[a-fA-F0-9]{64}$$'; then \
+		echo "ERROR: ONLY_OFFICE_SHA256 must be exactly 64 hexadecimal characters."; \
+		exit 1; \
+	fi
 	@echo "OnlyOffice tarball URL: $(ONLY_OFFICE_URL)"
+	@echo "SHA256 verification: enabled"
 
 ########################################################################################################
 
@@ -58,13 +65,11 @@ zimbra-onlyoffice-pkg: validate-config stage-zimbra-onlyoffice-pkg
 downloads: validate-config
 	mkdir -p downloads
 
-	wget --show-progress -O downloads/zimbra-onlyoffice.tar.gz "$(ONLY_OFFICE_URL)"
+	wget --show-progress --fail --https-only -O downloads/zimbra-onlyoffice.tar.gz "$(ONLY_OFFICE_URL)"
 
-	@if [ -n "$(ONLY_OFFICE_SHA256)" ]; then \
-		echo "$(ONLY_OFFICE_SHA256)  downloads/zimbra-onlyoffice.tar.gz" | sha256sum -c -; \
-	else \
-		echo "WARNING: ONLY_OFFICE_SHA256 is empty. Skipping checksum verification."; \
-	fi
+	@echo "$(ONLY_OFFICE_SHA256)  downloads/zimbra-onlyoffice.tar.gz" | sha256sum --check --strict -
+
+	@echo "SHA256 verification successful."
 
 	tar -xf downloads/zimbra-onlyoffice.tar.gz -C downloads/
 
