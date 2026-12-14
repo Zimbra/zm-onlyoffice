@@ -1,4 +1,3 @@
-
 version: 2.1
 
 ############################################################################
@@ -48,8 +47,9 @@ references:
             : "${ONLYOFFICE_TAR_URL:?ONLYOFFICE_TAR_URL is missing}"
 
             if [ -n "${ONLYOFFICE_TAR_SHA256:-}" ]; then
-              echo "SHA256 verification: enabled"
+              SHA256_STATUS="enabled"
             else
+              SHA256_STATUS="skipped (checksum is empty)"
               echo "WARNING: SHA256 checksum is empty. Skipping verification."
             fi
 
@@ -57,7 +57,7 @@ references:
             echo "OnlyOffice Packaging Configuration"
             echo "Version : ${ONLYOFFICE_VERSION}"
             echo "Tarball : ${ONLYOFFICE_TAR_URL}"
-            echo "SHA256 verification: enabled"
+            echo "SHA256 verification: ${SHA256_STATUS}"
             echo "=========================================="
 
             if ! curl --fail --silent --show-error --location --head \
@@ -69,12 +69,14 @@ references:
 
             echo "Tarball availability verified."
 
-            git clone -b develop --single-branch https://github.com/Zimbra/zm-pkg-tool.git ~/zm-pkg-tool
+            git clone -b develop --single-branch \
+              https://github.com/Zimbra/zm-pkg-tool.git ~/zm-pkg-tool
 
             : "${GITHUB_ACCESS_TOKEN:?GITHUB_ACCESS_TOKEN is not set}"
 
             git clone -b master --single-branch \
-              "https://${GITHUB_ACCESS_TOKEN}:@github.com/Zimbra/zm-nexus.git" ~/zm-nexus
+              "https://${GITHUB_ACCESS_TOKEN}:@github.com/Zimbra/zm-nexus.git" \
+              ~/zm-nexus
 
             chmod +x ~/zm-pkg-tool/pkg-build.pl
 
@@ -108,14 +110,15 @@ references:
             }
             trap restore_makefile EXIT
 
-            sed -i 's|--pkg-release=1 |--pkg-release=1~develop-snapshot |' Makefile.build
+            sed -i 's|--pkg-release=1 |--pkg-release=1~develop-snapshot |' \
+              Makefile.build
 
             echo "=== Modified Makefile.build for Ubuntu develop-snapshot ==="
             grep pkg-release Makefile.build
 
             make -f Makefile.build \
               ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" \
-              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256}"
+              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
 
       - run:
           name: Isolate and Verify Ubuntu Package
@@ -127,9 +130,12 @@ references:
             OUTPUT_DIR="build/dist_workspace/${PLATFORM_TAG}"
             mkdir -p "$OUTPUT_DIR"
 
-            find build/dist/ -type f -name "*.deb" -exec mv {} "$OUTPUT_DIR/" \;
+            find build/dist/ -type f -name "*.deb" \
+              -exec mv {} "$OUTPUT_DIR/" \;
 
-            mapfile -t PACKAGES < <(find "$OUTPUT_DIR" -maxdepth 1 -type f -name "*.deb")
+            mapfile -t PACKAGES < <(
+              find "$OUTPUT_DIR" -maxdepth 1 -type f -name "*.deb"
+            )
 
             if [ "${#PACKAGES[@]}" -eq 0 ]; then
               echo "ERROR: No Debian package generated for ${PLATFORM_TAG}."
@@ -196,14 +202,15 @@ references:
             }
             trap restore_makefile EXIT
 
-            sed -i 's|--pkg-release=1 |--pkg-release=1_develop_snapshot |' Makefile.build
+            sed -i 's|--pkg-release=1 |--pkg-release=1_develop_snapshot |' \
+              Makefile.build
 
             echo "=== Modified Makefile.build for CentOS/Rocky develop-snapshot ==="
             grep pkg-release Makefile.build
 
             make -f Makefile.build \
               ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" \
-              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256}"
+              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
 
       - run:
           name: Isolate and Verify RPM Package
@@ -215,7 +222,8 @@ references:
             OUTPUT_DIR="build/dist_workspace/${PLATFORM_TAG}"
             mkdir -p "$OUTPUT_DIR"
 
-            find build/dist/ -type f -name "*.x86_64.rpm" -exec mv {} "$OUTPUT_DIR/" \;
+            find build/dist/ -type f -name "*.x86_64.rpm" \
+              -exec mv {} "$OUTPUT_DIR/" \;
 
             mapfile -t PACKAGES < <(
               find "$OUTPUT_DIR" -maxdepth 1 -type f -name "*.x86_64.rpm"
@@ -280,7 +288,7 @@ references:
 
             make -f Makefile.build \
               ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" \
-              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256}"
+              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
 
       - run:
           name: Isolate and Verify Platform Packages
@@ -383,8 +391,10 @@ references:
               tag="$(basename "$(dirname "$f")")"
               mkdir -p "build/dist_flat/${tag}"
               cp "$f" "build/dist_flat/${tag}/"
-            done < <(find build/dist_workspace/ -type f \
-              \( -name "*.deb" -o -name "*.x86_64.rpm" \))
+            done < <(
+              find build/dist_workspace/ -type f \
+                \( -name "*.deb" -o -name "*.x86_64.rpm" \)
+            )
 
             echo "=== Flat dist ready for Nexus upload ==="
             find build/dist_flat -type f | sort
@@ -394,7 +404,8 @@ references:
               exit 1
             fi
 
-            bash ../zm-nexus/scripts/publish-packages-to-nexus.sh "build/dist_flat"
+            bash ../zm-nexus/scripts/publish-packages-to-nexus.sh \
+              "build/dist_flat"
 
   # OCI upload
   upload_s3_job_steps: &upload_s3_job_steps
@@ -437,7 +448,7 @@ references:
 
 ############################################################################
 jobs:
-  # On-demand source compilation - Part B, unchanged
+  # On-demand source compilation
   compile_onlyoffice_tarball:
     working_directory: ~/zm-onlyoffice
     shell: /bin/bash -eo pipefail
@@ -516,7 +527,7 @@ jobs:
       PLATFORM_TAG: u20
     <<: *build_and_isolate_ubuntu
 
-  # Develop CentOS/Rocky jobs
+  # Develop CentOS/Rocky
   build_c9:
     working_directory: ~/zm-onlyoffice
     docker:
@@ -552,7 +563,7 @@ jobs:
     resource_class: small
     <<: *publish_packages_job_steps
 
-  # Non-develop Ubuntu jobs
+  # Non-develop Ubuntu
   build_u24_non_develop:
     working_directory: ~/zm-onlyoffice
     docker:
@@ -589,7 +600,7 @@ jobs:
       PLATFORM_TAG: u20
     <<: *build_creation_steps_non_develop
 
-  # Non-develop CentOS/Rocky jobs
+  # Non-develop CentOS/Rocky
   build_c9_non_develop:
     working_directory: ~/zm-onlyoffice
     docker:
@@ -622,7 +633,7 @@ jobs:
 workflows:
   version: 2
 
-  # On-demand compilation workflow - Part B
+  # On-demand compilation workflow
   tarball-compilation-workflow:
     when: << pipeline.parameters.compile_tarball >>
     jobs:
