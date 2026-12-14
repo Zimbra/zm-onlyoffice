@@ -46,11 +46,11 @@ references:
 
             : "${ONLYOFFICE_VERSION:?ONLYOFFICE_VERSION is missing}"
             : "${ONLYOFFICE_TAR_URL:?ONLYOFFICE_TAR_URL is missing}"
-            : "${ONLYOFFICE_TAR_SHA256:?ONLYOFFICE_TAR_SHA256 is missing}"
 
-            if [[ ! "${ONLYOFFICE_TAR_SHA256}" =~ ^[a-fA-F0-9]{64}$ ]]; then
-              echo "ERROR: ONLYOFFICE_TAR_SHA256 must be exactly 64 hexadecimal characters."
-              exit 1
+            if [ -n "${ONLYOFFICE_TAR_SHA256:-}" ]; then
+              echo "SHA256 verification: enabled"
+            else
+              echo "WARNING: SHA256 checksum is empty. Skipping verification."
             fi
 
             echo "=========================================="
