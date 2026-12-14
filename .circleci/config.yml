@@ -467,6 +467,16 @@ jobs:
       - setup_remote_docker
 
       - run:
+          name: Install Docker CLI
+          command: |
+            set -euo pipefail
+            if ! command -v docker >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io
+            fi
+            docker version
+
+      - run:
           name: Build OnlyOffice Tarball From Source
           no_output_timeout: 10h
           command: |
