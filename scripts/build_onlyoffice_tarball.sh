@@ -9,7 +9,7 @@ if [[ -f release.env ]]; then
   source release.env
 fi
 
-VERSION="${1:-${ONLYOFFICE_VERSION:-v7.2.2.56}"
+VERSION="${1:-${ONLYOFFICE_VERSION:-v7.2.2.56}}"
 TARGET_OS="${2:-u14}"
 ARCH="${3:-linux_64}"
 
