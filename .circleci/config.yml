@@ -464,6 +464,8 @@ jobs:
     steps:
       - checkout
 
+      - setup_remote_docker
+
       - run:
           name: Build OnlyOffice Tarball From Source
           no_output_timeout: 10h
