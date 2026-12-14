@@ -9,7 +9,7 @@ if [[ -f release.env ]]; then
   source release.env
 fi
 
-VERSION="${1:-${ONLYOFFICE_VERSION:-v7.2.2.56}}"
+VERSION="${1:-${ONLYOFFICE_VERSION:-v7.2.2.56}"
 TARGET_OS="${2:-u14}"
 ARCH="${3:-linux_64}"
 
@@ -86,7 +86,8 @@ fi
 
 echo "Checked out Zimbra server commit: ${SERVER_COMMIT_ACTUAL}"
 
-# Patch only this temporary build_tools checkout.
+# Patch only the temporary build_tools checkout.
+# Zimbra source is copied to /server, so only its branch mapping is changed.
 # The upstream ONLYOFFICE/build_tools repository is not modified.
 python3 - "$BUILD_TOOLS_DIR/scripts/base.py" <<'PY'
 from pathlib import Path
@@ -95,55 +96,22 @@ import sys
 path = Path(sys.argv[1])
 text = path.read_text()
 
-old_url_block = '''  print("[git] update: " + repo)
-  owner = git_owner if git_owner else "ONLYOFFICE"
-  url = git_get_base_url() + owner + "/" + repo + ".git"
-  if git_is_ssh():
-    url = get_ssh_base_url() + repo + ".git"'''
+old = 'retCheckout = cmd("git", ["checkout", "-f", config.option("branch")], True)'
+new = '''branch = config.option("branch")
+    if repo == "server" and branch.startswith("tags/"):
+      branch = "release/" + branch[len("tags/"):]
+    retCheckout = cmd("git", ["checkout", "-f", branch], True)'''
 
-new_url_block = '''  print("[git] update: " + repo)
-  owner = git_owner if git_owner else "ONLYOFFICE"
-  url = git_get_base_url() + owner + "/" + repo + ".git"
-  if repo == "server":
-    url = "https://github.com/Zimbra/zm-onlyoffice.git"
-  if git_is_ssh():
-    url = "git@github.com:Zimbra/zm-onlyoffice.git" if repo == "server" else get_ssh_base_url() + repo + ".git"
-  branch = config.option("branch")
-  if repo == "server" and branch.startswith("tags/"):
-    branch = "release/" + branch[len("tags/"):]
-  print("[git] repository URL: " + url)
-  if repo == "server":
-    print("[git] Zimbra server branch: " + branch)'''
+count = text.count(old)
+if count != 1:
+    raise SystemExit(
+        f"ERROR: Expected exactly one git checkout line in {path}; found {count}. "
+        "Review this build_tools version before compiling."
+    )
 
-old_checkout_block = '''  if is_not_exit or ("1" != config.option("update-light")):
-    retCheckout = cmd("git", ["checkout", "-f", config.option("branch")], True)
-    if (retCheckout != 0):
-      print("branch does not exist...")
-      print("switching to master...")
-      cmd("git", ["checkout", "-f", "master"])'''
-
-new_checkout_block = '''  if is_not_exit or ("1" != config.option("update-light")):
-    retCheckout = cmd("git", ["checkout", "-f", branch], True)
-    if (retCheckout != 0):
-      if repo == "server":
-        sys.exit("ERROR: Required Zimbra server branch does not exist: " + branch)
-      print("branch does not exist...")
-      print("switching to master...")
-      cmd("git", ["checkout", "-f", "master"])'''
-
-for label, old, new in (
-    ("git repository URL", old_url_block, new_url_block),
-    ("git checkout logic", old_checkout_block, new_checkout_block),
-):
-    count = text.count(old)
-    if count != 1:
-        raise SystemExit(
-            f"ERROR: Expected exactly one {label} block in {path}; found {count}. "
-            "The pinned build_tools source changed; review the patch."
-        )
-    text = text.replace(old, new, 1)
-
+text = text.replace(old, new, 1)
 path.write_text(text)
+
 print(f"Patched temporary build_tools file: {path}")
 PY
 
