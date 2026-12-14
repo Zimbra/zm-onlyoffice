@@ -459,7 +459,7 @@ jobs:
         auth:
           username: $DOCKER_USER
           password: $DOCKER_PASS
-    resource_class: xlarge
+    resource_class: large
 
     steps:
       - checkout
