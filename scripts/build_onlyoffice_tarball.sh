@@ -73,6 +73,8 @@ echo "Cloning ONLYOFFICE/build_tools at ${VERSION}..."
 git clone --depth 1 --branch "$VERSION" \
   https://github.com/ONLYOFFICE/build_tools.git "$BUILD_TOOLS_DIR"
 
+echo "ONLYOFFICE/build_tools commit: $(git -C "$BUILD_TOOLS_DIR" rev-parse HEAD)"
+
 git clone --depth 1 --no-tags --single-branch --branch "release/${VERSION}" \
   https://github.com/Zimbra/zm-onlyoffice.git "$SERVER_DIR"
 
@@ -113,6 +115,31 @@ text = text.replace(old, new, 1)
 path.write_text(text)
 
 print(f"Patched temporary build_tools file: {path}")
+PY
+
+# Replace the old ICU SVN export with a shallow Git checkout of the same ICU tag.
+python3 - "$BUILD_TOOLS_DIR/scripts/core_common/modules/icu.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+
+old = 'base.cmd("svn", ["export", "https://github.com/unicode-org/icu/tags/release-" + icu_major + "-" + icu_minor + "/icu4c", "./icu", "--non-interactive", "--trust-server-cert"])'
+
+new = '''base.cmd("git", ["clone", "--depth", "1", "--branch", "release-" + icu_major + "-" + icu_minor, "https://github.com/unicode-org/icu.git", "./icu2"])
+  base.copy_dir("./icu2/icu4c", "./icu")
+  base.delete_dir_with_access_error("./icu2")'''
+
+count = text.count(old)
+if count != 1:
+    raise SystemExit(
+        f"ERROR: Expected one ICU SVN fetch line in {path}; found {count}. "
+        "Stopped before building so the wrong source is not patched."
+    )
+
+path.write_text(text.replace(old, new, 1))
+print(f"Patched temporary ICU fetch: {path}")
 PY
 
 # Add build prerequisites and install Node.js 14 from its official,
