@@ -56,7 +56,7 @@ echo "Target OS     : ${TARGET_OS}"
 echo "Architecture  : ${ARCH}"
 echo "============================================================"
 
-# Resolve and pin the expected Zimbra source revision.
+# Resolve the expected Zimbra source revision.
 SERVER_COMMIT_EXPECTED="$(
   git ls-remote https://github.com/Zimbra/zm-onlyoffice.git \
     "refs/heads/release/${VERSION}" | awk '{print $1}'
@@ -86,9 +86,8 @@ fi
 
 echo "Checked out Zimbra server commit: ${SERVER_COMMIT_ACTUAL}"
 
-# Build_tools discovers the server in ../server and normally assumes the
-# upstream ONLYOFFICE owner/branch. Patch only this temporary clone so it
-# uses Zimbra's matching release branch.
+# Patch only this temporary build_tools checkout.
+# The upstream ONLYOFFICE/build_tools repository is not modified.
 python3 - "$BUILD_TOOLS_DIR/scripts/base.py" <<'PY'
 from pathlib import Path
 import sys
@@ -96,21 +95,35 @@ import sys
 path = Path(sys.argv[1])
 text = path.read_text()
 
-old_url_block = '''    if repo == "server":
-      url = "https://github.com/ONLYOFFICE/DocumentServer.git"
-    else:
-      url = "https://github.com/ONLYOFFICE/" + repo + ".git"'''
-new_url_block = '''    if repo == "server":
-      url = "https://github.com/Zimbra/zm-onlyoffice.git"
-    else:
-      url = "https://github.com/ONLYOFFICE/" + repo + ".git"'''
+old_url_block = '''  print("[git] update: " + repo)
+  owner = git_owner if git_owner else "ONLYOFFICE"
+  url = git_get_base_url() + owner + "/" + repo + ".git"
+  if git_is_ssh():
+    url = get_ssh_base_url() + repo + ".git"'''
 
-old_checkout_block = '''    retCheckout = cmd("git", ["checkout", "-f", branch], True)
+new_url_block = '''  print("[git] update: " + repo)
+  owner = git_owner if git_owner else "ONLYOFFICE"
+  url = git_get_base_url() + owner + "/" + repo + ".git"
+  if repo == "server":
+    url = "https://github.com/Zimbra/zm-onlyoffice.git"
+  if git_is_ssh():
+    url = "git@github.com:Zimbra/zm-onlyoffice.git" if repo == "server" else get_ssh_base_url() + repo + ".git"
+  branch = config.option("branch")
+  if repo == "server" and branch.startswith("tags/"):
+    branch = "release/" + branch[len("tags/"):]
+  print("[git] repository URL: " + url)
+  if repo == "server":
+    print("[git] Zimbra server branch: " + branch)'''
+
+old_checkout_block = '''  if is_not_exit or ("1" != config.option("update-light")):
+    retCheckout = cmd("git", ["checkout", "-f", config.option("branch")], True)
     if (retCheckout != 0):
       print("branch does not exist...")
       print("switching to master...")
       cmd("git", ["checkout", "-f", "master"])'''
-new_checkout_block = '''    retCheckout = cmd("git", ["checkout", "-f", branch], True)
+
+new_checkout_block = '''  if is_not_exit or ("1" != config.option("update-light")):
+    retCheckout = cmd("git", ["checkout", "-f", branch], True)
     if (retCheckout != 0):
       if repo == "server":
         sys.exit("ERROR: Required Zimbra server branch does not exist: " + branch)
@@ -119,14 +132,14 @@ new_checkout_block = '''    retCheckout = cmd("git", ["checkout", "-f", branch],
       cmd("git", ["checkout", "-f", "master"])'''
 
 for label, old, new in (
-    ("server repository URL", old_url_block, new_url_block),
-    ("repository checkout", old_checkout_block, new_checkout_block),
+    ("git repository URL", old_url_block, new_url_block),
+    ("git checkout logic", old_checkout_block, new_checkout_block),
 ):
     count = text.count(old)
     if count != 1:
         raise SystemExit(
             f"ERROR: Expected exactly one {label} block in {path}; found {count}. "
-            "The pinned build_tools source changed; review the patch before building."
+            "The pinned build_tools source changed; review the patch."
         )
     text = text.replace(old, new, 1)
 
@@ -134,9 +147,8 @@ path.write_text(text)
 print(f"Patched temporary build_tools file: {path}")
 PY
 
-# Add the tools needed by this build to the temporary upstream Dockerfile.
-# Node.js is installed from the official release tarball and its checksum is
-# verified, avoiding the expired/unavailable NodeSource signing-key failure.
+# Add build prerequisites and install Node.js 14 from its official,
+# checksum-verified release tarball.
 python3 - "$BUILD_TOOLS_DIR/Dockerfile" <<'PY'
 from pathlib import Path
 import sys
@@ -148,6 +160,7 @@ old = '''RUN apt-get -y update && \\
     apt-get -y install python \\
                        python3 \\
                        sudo'''
+
 new = '''RUN apt-get -y update && \\
     apt-get -y install python \\
                        python3 \\
@@ -183,13 +196,25 @@ PY
 echo "Building the documented OnlyOffice builder image..."
 docker build --pull -t "$IMAGE_NAME" "$BUILD_TOOLS_DIR"
 
-# build_tools expects the Zimbra server checkout at ../server from
-# its tools/linux directory. Mount it there inside the build container.
+# Start the builder container, then copy the Zimbra checkout into /server.
+# This avoids relying on a bind mount through CircleCI's remote Docker engine.
 docker run -d \
   --name "$CONTAINER_NAME" \
-  -v "${SERVER_DIR}:/server" \
   "$IMAGE_NAME" \
   tail -f /dev/null >/dev/null
+
+docker exec "$CONTAINER_NAME" mkdir -p /server
+docker cp "${SERVER_DIR}/." "${CONTAINER_NAME}:/server/"
+
+SERVER_COMMIT_IN_CONTAINER="$(
+  docker exec "$CONTAINER_NAME" git -C /server rev-parse HEAD
+)"
+if [[ "$SERVER_COMMIT_IN_CONTAINER" != "$SERVER_COMMIT_EXPECTED" ]]; then
+  echo "ERROR: Zimbra source commit in build container does not match." >&2
+  echo "Expected: ${SERVER_COMMIT_EXPECTED}" >&2
+  echo "Actual:   ${SERVER_COMMIT_IN_CONTAINER}" >&2
+  exit 1
+fi
 
 heartbeat() {
   while true; do
@@ -230,8 +255,7 @@ if [[ ! -s "${HOST_OUTPUT}/server/DocService/docservice" ]]; then
   exit 1
 fi
 
-# Keep the archive layout expected by Makefile.build:
-# zimbra-onlyoffice/documentserver and zimbra-onlyoffice/bin.
+# Archive layout expected by Makefile.build.
 PACKAGE_ROOT="${BUILD_DIR}/zimbra-onlyoffice"
 mkdir -p "$PACKAGE_ROOT"
 cp -a "$HOST_OUTPUT" "${PACKAGE_ROOT}/documentserver"
@@ -253,8 +277,8 @@ tar -czf "${OUT_DIR}/${TARBALL_NAME}" \
 echo "Generated tarball:"
 ls -lh "${OUT_DIR}/${TARBALL_NAME}" "${OUT_DIR}/${TARBALL_NAME}.sha256"
 
-# Optional staging upload. Keep OCI_PAR_URL in the CircleCI context;
-# the normal package workflow continues to use release.env's files.zimbra.com URL.
+# Optional OCI staging upload. Normal package builds continue using the URL
+# configured in release.env.
 if [[ -n "${OCI_PAR_URL:-}" ]]; then
   PROJECT_NAME="${CIRCLE_PROJECT_REPONAME:-zm-onlyoffice}"
   DEST_PATH="${PROJECT_NAME}/tarballs/${TARGET_OS}/${TARBALL_NAME}"
