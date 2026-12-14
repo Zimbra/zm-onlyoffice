@@ -3,9 +3,9 @@
 
 SHELL = bash
 
-OS = $(shell . /etc/os-release && echo "$$ID")
+OS = $(shell cat /etc/os-release | grep '^NAME' | cut -d'=' -f2 | cut -d'"' -f2)
 
-.PHONY: all clean downloads validate-config validate-checksum stage-zimbra-onlyoffice-pkg zimbra-onlyoffice-pkg
+.PHONY: all clean downloads validate-config stage-zimbra-onlyoffice-pkg zimbra-onlyoffice-pkg
 
 .NOTPARALLEL: all
 
@@ -30,53 +30,11 @@ validate-config:
 
 ########################################################################################################
 
-validate-checksum:
-	@if [ -n "$(ONLY_OFFICE_SHA256)" ]; then \
-		if ! printf '%s' "$(ONLY_OFFICE_SHA256)" | grep -Eq '^[a-fA-F0-9]{64}$$'; then \
-			echo "ERROR: ONLY_OFFICE_SHA256 must be exactly 64 hexadecimal characters."; \
-			exit 1; \
-		fi; \
-		echo "SHA256 checksum format validated."; \
-	else \
-		echo "WARNING: ONLY_OFFICE_SHA256 is empty. Checksum verification will be skipped."; \
-	fi
-
-########################################################################################################
-
-downloads: validate-config validate-checksum
-	mkdir -p downloads
-
-	wget --show-progress --tries=3 --timeout=30 \
-		-O downloads/zimbra-onlyoffice.tar.gz "$(ONLY_OFFICE_URL)"
-
-	@if [ -n "$(ONLY_OFFICE_SHA256)" ]; then \
-		echo "$(ONLY_OFFICE_SHA256)  downloads/zimbra-onlyoffice.tar.gz" | sha256sum -c -; \
-		echo "OnlyOffice tarball SHA256 verification passed."; \
-	else \
-		echo "WARNING: No trusted SHA256 supplied. Skipping checksum verification."; \
-	fi
-
-	tar -xf downloads/zimbra-onlyoffice.tar.gz -C downloads/
-
-	@if [ ! -d downloads/zimbra-onlyoffice ]; then \
-		echo "ERROR: Expected downloads/zimbra-onlyoffice directory not found in tarball."; \
-		exit 1; \
-	fi
-
-	mv downloads/zimbra-onlyoffice downloads/onlyoffice
-
-########################################################################################################
-
 stage-zimbra-onlyoffice-pkg: downloads
 	mkdir -p build/stage/zimbra-onlyoffice/opt/zimbra
-
 	cp -r downloads/onlyoffice build/stage/zimbra-onlyoffice/opt/zimbra/
-
 	chmod +x build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/bin/jq
-
-	cp -af bin/zmonlyofficeconfig \
-		build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/bin/zmonlyofficeconfig
-
+	cp -af bin/zmonlyofficeconfig build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/bin/zmonlyofficeconfig
 	rm -rf build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/.DS_Store
 	rm -rf build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/._.DS_Store
 
@@ -92,6 +50,29 @@ zimbra-onlyoffice-pkg: validate-config stage-zimbra-onlyoffice-pkg
 		--pkg-pre-install-script='scripts/preinst.sh' \
 		--pkg-post-install-script='scripts/postinst.sh' \
 		--pkg-installs='/opt/zimbra/onlyoffice/*'
+
+########################################################################################################
+
+downloads: validate-config
+	mkdir -p downloads
+
+	wget --show-progress -O downloads/zimbra-onlyoffice.tar.gz "$(ONLY_OFFICE_URL)"
+
+	@if [ -n "$(ONLY_OFFICE_SHA256)" ]; then \
+		echo "$(ONLY_OFFICE_SHA256)  downloads/zimbra-onlyoffice.tar.gz" | sha256sum -c -; \
+		echo "OnlyOffice SHA256 verification passed."; \
+	else \
+		echo "WARNING: ONLY_OFFICE_SHA256 is empty. Skipping checksum verification."; \
+	fi
+
+	tar -xf downloads/zimbra-onlyoffice.tar.gz -C downloads/
+
+	@if [ ! -d downloads/zimbra-onlyoffice ]; then \
+		echo "ERROR: Expected downloads/zimbra-onlyoffice directory not found in tarball."; \
+		exit 1; \
+	fi
+
+	mv downloads/zimbra-onlyoffice downloads/onlyoffice
 
 ########################################################################################################
 
