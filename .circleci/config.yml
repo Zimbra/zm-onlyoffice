@@ -19,7 +19,7 @@ references:
       - not: << pipeline.parameters.compile_tarball >>
       - or:
           - equal: [ << pipeline.git.branch >>, "develop" ]
-          - equal: [ << pipeline.git.branch >>, "cicd-draft" ]
+          - equal: [ << pipeline.git.branch >>, "develop" ]
 
   when_non_develop_workflow: &when_non_develop_workflow
     and:
@@ -27,7 +27,7 @@ references:
       - not:
           or:
             - equal: [ << pipeline.git.branch >>, "develop" ]
-            - equal: [ << pipeline.git.branch >>, "cicd-draft" ]
+            - equal: [ << pipeline.git.branch >>, "develop" ]
 
   checkout_job_steps: &checkout_job_steps
     steps:
