@@ -89,7 +89,6 @@ fi
 echo "Checked out Zimbra server commit: ${SERVER_COMMIT_ACTUAL}"
 
 # Patch only the temporary build_tools checkout.
-# Zimbra source is copied to /server, so only its branch mapping is changed.
 # The upstream ONLYOFFICE/build_tools repository is not modified.
 python3 - "$BUILD_TOOLS_DIR/scripts/base.py" <<'PY'
 from pathlib import Path
@@ -111,9 +110,7 @@ if count != 1:
         "Review this build_tools version before compiling."
     )
 
-text = text.replace(old, new, 1)
-path.write_text(text)
-
+path.write_text(text.replace(old, new, 1))
 print(f"Patched temporary build_tools file: {path}")
 PY
 
@@ -140,6 +137,33 @@ if count != 1:
 
 path.write_text(text.replace(old, new, 1))
 print(f"Patched temporary ICU fetch: {path}")
+PY
+
+# Use absolute paths for V8's depot_tools commands.
+python3 - "$BUILD_TOOLS_DIR/scripts/core_common/modules/v8_89.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+
+replacements = {
+    'base.cmd("./depot_tools/fetch", ["v8"], True)':
+        'base.cmd(os.path.join(base_dir, "depot_tools", "fetch"), ["v8"], True)',
+    'base.cmd("./depot_tools/gclient", ["sync", "-r", v8_branch_version], True)':
+        'base.cmd(os.path.join(base_dir, "depot_tools", "gclient"), ["sync", "-r", v8_branch_version], True)',
+}
+
+for old, new in replacements.items():
+    count = text.count(old)
+    if count != 1:
+        raise SystemExit(
+            f"ERROR: Expected one V8 command in {path}; found {count}: {old}"
+        )
+    text = text.replace(old, new, 1)
+
+path.write_text(text)
+print(f"Patched V8 depot_tools paths: {path}")
 PY
 
 # Add build prerequisites and install Node.js 14 from its official,
