@@ -28,7 +28,7 @@ if [[ "$ARCH" != "linux_64" ]]; then
   exit 1
 fi
 
-for command in git docker python3 tar sha256sum; do
+for command in git docker python3 tar sha256sum awk tee tail grep; do
   if ! command -v "$command" >/dev/null 2>&1; then
     echo "ERROR: Required command not found: $command" >&2
     exit 1
@@ -40,13 +40,15 @@ if [[ -n "${OCI_PAR_URL:-}" ]] && ! command -v curl >/dev/null 2>&1; then
   exit 1
 fi
 
-REPO_DIR="$(pwd)"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${REPO_DIR}/build/dist_tarball"
 TARBALL_NAME="zimbra-onlyoffice-${VERSION}.tar.gz"
 BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/onlyoffice-build.XXXXXX")"
 BUILD_TOOLS_DIR="${BUILD_DIR}/build_tools"
 SERVER_DIR="${BUILD_DIR}/server"
 BUILD_LOG="${BUILD_DIR}/compile.log"
+BUILD_PHASE_FILE="${BUILD_DIR}/latest-phase.txt"
+BUILD_SOURCE_FILE="${BUILD_DIR}/latest-source.txt"
 IMAGE_NAME="zimbra-onlyoffice-builder:${VERSION#v}"
 CONTAINER_NAME="zimbra-onlyoffice-build-${CIRCLE_BUILD_NUM:-$$}"
 HEARTBEAT_PID=""
@@ -298,18 +300,81 @@ fi
 
 heartbeat() {
   while true; do
-    echo "[$(date +'%Y-%m-%d %H:%M:%S')] OnlyOffice compilation is still running..."
     sleep 300
+    echo "[$(date +'%Y-%m-%d %H:%M:%S')] OnlyOffice compilation is still running."
+    if [[ -s "$BUILD_PHASE_FILE" ]]; then
+      echo "  Latest build activity: $(tail -n 1 "$BUILD_PHASE_FILE")"
+    fi
+    if [[ -s "$BUILD_SOURCE_FILE" ]]; then
+      echo "  Latest C/C++ source seen: $(tail -n 1 "$BUILD_SOURCE_FILE")"
+    fi
   done
 }
 heartbeat &
 HEARTBEAT_PID=$!
 
-echo "Compiling OnlyOffice; detailed output is being saved temporarily."
+echo "Compiling OnlyOffice; build phases will stream here and warning-heavy output will be kept in a temporary log."
 
 if ! docker exec "$CONTAINER_NAME" bash -lc \
-  "cd /build_tools/tools/linux && python3 ./automate.py server --branch=tags/${VERSION}" \
-  >"$BUILD_LOG" 2>&1; then
+  "cd /build_tools/tools/linux && python3 -u ./automate.py server --branch=tags/${VERSION}" \
+  2>&1 | tee "$BUILD_LOG" | awk \
+    -v phase_file="$BUILD_PHASE_FILE" \
+    -v source_file="$BUILD_SOURCE_FILE" '
+      function save_latest(path, value) {
+        if (length(value) > 220) value = substr(value, 1, 217) "..."
+        print value > path
+        close(path)
+      }
+      {
+        line = $0
+
+        if (line ~ /(fatal error:|error:|ERROR:|FAILED:)/) {
+          print "[build error] " line
+          fflush()
+          next
+        }
+
+        if (line ~ /warning:/) {
+          warning_count++
+          if (line ~ /[.](c|cc|cpp|cxx):[0-9]+/)
+            save_latest(source_file, line)
+          next
+        }
+
+        if (line ~ /In file included from|In instantiation of|required from here|note:/)
+          next
+
+        if (index(line, "[git] update:") == 1 ||
+            index(line, "[fetch & build]:") == 1 ||
+            line ~ /^BUILD_PLATFORM:/ ||
+            line ~ /^build (branch|modules):/ ||
+            line ~ /^make file:/ ||
+            line ~ /^install (dependencies|qt)/ ||
+            line ~ /^gn gen / ||
+            line ~ /branch does not exist|switching to master/ ||
+            line == "OK") {
+          print "[build] " line
+          save_latest(phase_file, line)
+          fflush()
+          next
+        }
+
+        if (line ~ /Building CXX object|Linking CXX|[0-9]+%/) {
+          print "[compile] " line
+          save_latest(phase_file, line)
+          fflush()
+          next
+        }
+
+        if (line ~ /[.](c|cc|cpp|cxx):[0-9]+/)
+          save_latest(source_file, line)
+      }
+      END {
+        if (warning_count > 0)
+          printf "[build] Suppressed %d compiler warning lines; full log was captured temporarily.\n", warning_count
+        fflush()
+      }
+    '; then
   echo "ERROR: OnlyOffice compilation failed. Last build log lines:" >&2
   tail -n 100 "$BUILD_LOG" >&2
   exit 1
@@ -350,7 +415,11 @@ tar -czf "${OUT_DIR}/${TARBALL_NAME}" \
   -C "$BUILD_DIR" zimbra-onlyoffice
 
 # Verify the archive before publishing it as an artifact.
-tar -tzf "${OUT_DIR}/${TARBALL_NAME}" >/dev/null
+ARCHIVE_LIST="${BUILD_DIR}/tarball.contents"
+tar -tzf "${OUT_DIR}/${TARBALL_NAME}" > "$ARCHIVE_LIST"
+grep -Fx 'zimbra-onlyoffice/bin/zmonlyofficeconfig' "$ARCHIVE_LIST" >/dev/null
+grep -Fx 'zimbra-onlyoffice/documentserver/server/DocService/docservice' \
+  "$ARCHIVE_LIST" >/dev/null
 (
   cd "$OUT_DIR"
   sha256sum "$TARBALL_NAME" > "${TARBALL_NAME}.sha256"
