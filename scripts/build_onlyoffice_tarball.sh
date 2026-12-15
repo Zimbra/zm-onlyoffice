@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Zimbra's OnlyOffice server tarball using the matching upstream build_tools.
+# Build Zimbra's OnlyOffice server tarball using matching upstream build_tools.
 # Usage: build_onlyoffice_tarball.sh [version] [target_os] [architecture]
 
 if [[ -f release.env ]]; then
@@ -139,8 +139,7 @@ path.write_text(text.replace(old, new, 1))
 print(f"Patched temporary ICU fetch: {path}")
 PY
 
-# Use an absolute path for V8's depot_tools fetch command.
-# Patch the direct gclient path too if this pinned build_tools version uses one.
+# Use absolute paths for V8 depot_tools commands where this pinned version uses them.
 python3 - "$BUILD_TOOLS_DIR/scripts/core_common/modules/v8_89.py" <<'PY'
 from pathlib import Path
 import sys
@@ -178,8 +177,9 @@ path.write_text(text)
 print(f"Patched V8 depot_tools paths: {path}")
 PY
 
-# Add build prerequisites and install Node.js 14 from its official,
-# checksum-verified release tarball.
+# Add the builder tools required by V8/depot_tools.
+# Git 2.46.0 is built from its pinned source tarball because Ubuntu 16.04's
+# apt Git package is too old for current depot_tools.
 python3 - "$BUILD_TOOLS_DIR/Dockerfile" <<'PY'
 from pathlib import Path
 import sys
@@ -198,11 +198,34 @@ new = '''RUN apt-get -y update && \\
                        sudo \\
                        git \\
                        curl \\
-                       dirmngr \\
-                       apt-transport-https \\
-                       lsb-release \\
                        ca-certificates \\
-                       xz-utils
+                       xz-utils \\
+                       build-essential \\
+                       libcurl4-openssl-dev \\
+                       libssl-dev \\
+                       libexpat1-dev \\
+                       zlib1g-dev \\
+                       gettext \\
+                       perl \\
+                       pkg-config \\
+                       ninja-build
+RUN set -eux; \\
+    git_version=2.46.0; \\
+    git_sha256=7f123462a28b7ca3ebe2607485f7168554c2b10dfc155c7ec46300666ac27f95; \\
+    cd /tmp; \\
+    curl -fsSL --retry 3 "https://www.kernel.org/pub/software/scm/git/git-${git_version}.tar.xz" -o git.tar.xz; \\
+    echo "${git_sha256}  git.tar.xz" | sha256sum -c -; \\
+    tar -xJf git.tar.xz; \\
+    cd "git-${git_version}"; \\
+    make -j"$(nproc)" prefix=/usr/local NO_GETTEXT=YesPlease NO_TCLTK=YesPlease NO_PERL=YesPlease all; \\
+    make prefix=/usr/local NO_GETTEXT=YesPlease NO_TCLTK=YesPlease NO_PERL=YesPlease install; \\
+    cd /; \\
+    rm -rf "/tmp/git-${git_version}" /tmp/git.tar.xz; \\
+    hash -r; \\
+    git --version; \\
+    git_installed_version="$(git --version | awk '{print $3}')"; \\
+    dpkg --compare-versions "$git_installed_version" ge "$git_version"; \\
+    ninja --version
 RUN set -eux; \\
     node_version=14.21.3; \\
     curl -fsSLO "https://nodejs.org/dist/v${node_version}/node-v${node_version}-linux-x64.tar.xz"; \\
@@ -227,8 +250,26 @@ PY
 echo "Building the documented OnlyOffice builder image..."
 docker build --pull -t "$IMAGE_NAME" "$BUILD_TOOLS_DIR"
 
-# Start the builder container, then copy the Zimbra checkout into /server.
-# This avoids relying on a bind mount through CircleCI's remote Docker engine.
+# Confirm the image actually has the required Git version and Ninja.
+BUILDER_GIT_VERSION="$(
+  docker run --rm "$IMAGE_NAME" bash -lc "git --version | awk '{print \$3}'"
+)"
+if ! docker run --rm "$IMAGE_NAME" \
+  dpkg --compare-versions "$BUILDER_GIT_VERSION" ge 2.46.0; then
+  echo "ERROR: Builder image Git is too old: ${BUILDER_GIT_VERSION}" >&2
+  exit 1
+fi
+
+if ! docker run --rm "$IMAGE_NAME" bash -lc "command -v ninja >/dev/null"; then
+  echo "ERROR: Ninja is missing from the builder image." >&2
+  exit 1
+fi
+
+echo "Builder Git version: ${BUILDER_GIT_VERSION}"
+echo "Builder Ninja version: $(docker run --rm "$IMAGE_NAME" ninja --version)"
+
+# Start the builder, then copy the Zimbra checkout into /server.
+# This avoids relying on bind mounts through CircleCI Remote Docker.
 docker run -d \
   --name "$CONTAINER_NAME" \
   "$IMAGE_NAME" \
