@@ -200,6 +200,7 @@ new = '''RUN apt-get -y update && \\
                        curl \\
                        ca-certificates \\
                        xz-utils \\
+                       unzip \\
                        build-essential \\
                        libcurl4-openssl-dev \\
                        libssl-dev \\
@@ -224,7 +225,16 @@ RUN set -eux; \\
     hash -r; \\
     git --version; \\
     git_installed_version="$(git --version | awk '{print $3}')"; \\
-    dpkg --compare-versions "$git_installed_version" ge "$git_version"; \\
+    dpkg --compare-versions "$git_installed_version" ge "$git_version"
+RUN set -eux; \\
+    ninja_version=1.12.1; \\
+    ninja_sha256=6f98805688d19672bd699fbbfa2c2cf0fc054ac3df1f0e6a47664d963d530255; \\
+    cd /tmp; \\
+    curl -fsSL --retry 3 "https://github.com/ninja-build/ninja/releases/download/v${ninja_version}/ninja-linux.zip" -o ninja-linux.zip; \\
+    echo "${ninja_sha256}  ninja-linux.zip" | sha256sum -c -; \\
+    unzip -p ninja-linux.zip ninja > /usr/local/bin/ninja; \\
+    chmod 0755 /usr/local/bin/ninja; \\
+    rm -f ninja-linux.zip; \\
     ninja --version
 RUN set -eux; \\
     node_version=14.21.3; \\
@@ -250,7 +260,7 @@ PY
 echo "Building the documented OnlyOffice builder image..."
 docker build --pull -t "$IMAGE_NAME" "$BUILD_TOOLS_DIR"
 
-# Confirm the image actually has the required Git version and Ninja.
+# Confirm the image has the required Git and Ninja versions.
 BUILDER_GIT_VERSION="$(
   docker run --rm "$IMAGE_NAME" bash -lc "git --version | awk '{print \$3}'"
 )"
@@ -260,13 +270,17 @@ if ! docker run --rm "$IMAGE_NAME" \
   exit 1
 fi
 
-if ! docker run --rm "$IMAGE_NAME" bash -lc "command -v ninja >/dev/null"; then
-  echo "ERROR: Ninja is missing from the builder image." >&2
+BUILDER_NINJA_VERSION="$(
+  docker run --rm "$IMAGE_NAME" bash -lc "ninja --version"
+)"
+if ! docker run --rm "$IMAGE_NAME" \
+  dpkg --compare-versions "$BUILDER_NINJA_VERSION" ge 1.7.2; then
+  echo "ERROR: Builder image Ninja is too old: ${BUILDER_NINJA_VERSION}" >&2
   exit 1
 fi
 
 echo "Builder Git version: ${BUILDER_GIT_VERSION}"
-echo "Builder Ninja version: $(docker run --rm "$IMAGE_NAME" ninja --version)"
+echo "Builder Ninja version: ${BUILDER_NINJA_VERSION}"
 
 # Start the builder, then copy the Zimbra checkout into /server.
 # This avoids relying on bind mounts through CircleCI Remote Docker.
