@@ -278,6 +278,11 @@ docker run -d \
 docker exec "$CONTAINER_NAME" mkdir -p /server
 docker cp "${SERVER_DIR}/." "${CONTAINER_NAME}:/server/"
 
+# docker cp can preserve a different numeric owner. Trust this checkout
+# inside this disposable build container so Git commands can inspect it.
+docker exec "$CONTAINER_NAME" \
+  git config --global --add safe.directory /server
+
 SERVER_COMMIT_IN_CONTAINER="$(
   docker exec "$CONTAINER_NAME" git -C /server rev-parse HEAD
 )"
