@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Build Zimbra's OnlyOffice server tarball.
-# Usage: build_onlyoffice_tarball.sh [version] [target_os] [architecture]
+# Usage: build_onlyoffice_tarball.sh [version] [target_os] [architecture] [server_branch]
 
 if [[ -f release.env ]]; then
   # shellcheck disable=SC1091
@@ -12,6 +12,10 @@ fi
 VERSION="${1:-${ONLYOFFICE_VERSION:-v7.2.2.56}}"
 TARGET_OS="${2:-u14}"
 ARCH="${3:-linux_64}"
+SERVER_BRANCH="${4:-${ZIMBRA_SERVER_BRANCH:-}}"
+if [[ -z "$SERVER_BRANCH" ]]; then
+  SERVER_BRANCH="release/${VERSION}"
+fi
 
 if [[ ! "$VERSION" =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
   echo "ERROR: Invalid OnlyOffice version: $VERSION" >&2
@@ -25,6 +29,11 @@ fi
 
 if [[ "$ARCH" != "linux_64" ]]; then
   echo "ERROR: This build script supports linux_64 only; got: $ARCH" >&2
+  exit 1
+fi
+
+if ! git check-ref-format --branch "$SERVER_BRANCH" >/dev/null 2>&1; then
+  echo "ERROR: Invalid Zimbra server branch: $SERVER_BRANCH" >&2
   exit 1
 fi
 
@@ -74,7 +83,7 @@ mkdir -p "$OUT_DIR"
 echo "============================================================"
 echo "Building Zimbra OnlyOffice tarball"
 echo "Version       : ${VERSION}"
-echo "Server branch : release/${VERSION}"
+echo "Server branch : ${SERVER_BRANCH}"
 echo "Target OS     : ${TARGET_OS}"
 echo "Architecture  : ${ARCH}"
 echo "============================================================"
@@ -82,11 +91,11 @@ echo "============================================================"
 # Record the Zimbra release commit before cloning, then verify the checkout.
 SERVER_COMMIT_EXPECTED="$(
   git ls-remote https://github.com/Zimbra/zm-onlyoffice.git \
-    "refs/heads/release/${VERSION}" | awk '{print $1}'
+    "refs/heads/${SERVER_BRANCH}" | awk '{print $1}'
 )"
 
 if [[ -z "$SERVER_COMMIT_EXPECTED" ]]; then
-  echo "ERROR: Zimbra branch release/${VERSION} was not found." >&2
+  echo "ERROR: Zimbra branch ${SERVER_BRANCH} was not found." >&2
   exit 1
 fi
 
@@ -99,7 +108,7 @@ git clone --depth 1 --branch "$VERSION" \
 echo "ONLYOFFICE/build_tools commit: $(git -C "$BUILD_TOOLS_DIR" rev-parse HEAD)"
 
 git clone --depth 1 --no-tags --single-branch \
-  --branch "release/${VERSION}" \
+  --branch "$SERVER_BRANCH" \
   https://github.com/Zimbra/zm-onlyoffice.git "$SERVER_DIR"
 
 SERVER_COMMIT_ACTUAL="$(git -C "$SERVER_DIR" rev-parse HEAD)"
@@ -113,17 +122,18 @@ fi
 echo "Checked out Zimbra server commit: ${SERVER_COMMIT_ACTUAL}"
 
 # Apply compatibility fixes only to the temporary build_tools checkout.
-python3 - "$BUILD_TOOLS_DIR/scripts/base.py" <<'PY'
+python3 - "$BUILD_TOOLS_DIR/scripts/base.py" "$SERVER_BRANCH" <<'PY'
 from pathlib import Path
 import sys
 
 path = Path(sys.argv[1])
+server_branch = sys.argv[2]
 text = path.read_text()
 
 old = 'retCheckout = cmd("git", ["checkout", "-f", config.option("branch")], True)'
-new = '''branch = config.option("branch")
-    if repo == "server" and branch.startswith("tags/"):
-      branch = "release/" + branch[len("tags/"):]
+new = f'''branch = config.option("branch")
+    if repo == "server":
+      branch = {server_branch!r}
     retCheckout = cmd("git", ["checkout", "-f", branch], True)'''
 
 if text.count(old) != 1:
