@@ -569,7 +569,7 @@ jobs:
   build_u22_non_develop:
     working_directory: ~/zm-onlyoffice
     docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-22.04
+      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-22.04
         auth:
           username: $DOCKER_USER
           password: $DOCKER_PASS
