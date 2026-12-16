@@ -10,7 +10,7 @@ parameters:
   override_version_tag:
     type: string
     default: ""
-    description: "Optional: Override version tag in release.env when compiling from source"
+    description: "Optional: Override OnlyOffice version tag when compiling from source"
 
 ############################################################################
 references:
@@ -36,34 +36,22 @@ references:
           command: |
             set -euo pipefail
 
-            if [ ! -f "release.env" ]; then
-              echo "ERROR: release.env file missing from repository root."
+            ONLYOFFICE_TAR_URL="$(awk -F'=' '/^[[:space:]]*ONLY_OFFICE_URL[[:space:]]*=/ { gsub(/[[:space:]\"]/, "", $2); print $2; exit }' Makefile.build)"
+
+            if [ -z "$ONLYOFFICE_TAR_URL" ]; then
+              echo "ERROR: ONLY_OFFICE_URL is missing from Makefile.build."
               exit 1
-            fi
-
-            source release.env
-
-            : "${ONLYOFFICE_VERSION:?ONLYOFFICE_VERSION is missing}"
-            : "${ONLYOFFICE_TAR_URL:?ONLYOFFICE_TAR_URL is missing}"
-
-            if [ -n "${ONLYOFFICE_TAR_SHA256:-}" ]; then
-              SHA256_STATUS="enabled"
-            else
-              SHA256_STATUS="skipped (checksum is empty)"
-              echo "WARNING: SHA256 checksum is empty. Skipping verification."
             fi
 
             echo "=========================================="
             echo "OnlyOffice Packaging Configuration"
-            echo "Version : ${ONLYOFFICE_VERSION}"
             echo "Tarball : ${ONLYOFFICE_TAR_URL}"
-            echo "SHA256 verification: ${SHA256_STATUS}"
             echo "=========================================="
 
             if ! curl --fail --silent --show-error --location --head \
-                "${ONLYOFFICE_TAR_URL}" > /dev/null; then
+                "$ONLYOFFICE_TAR_URL" > /dev/null; then
               echo "ERROR: OnlyOffice tarball is not accessible."
-              echo "Please verify release.env or run the tarball compilation workflow."
+              echo "Check ONLY_OFFICE_URL in Makefile.build or run the tarball compilation workflow."
               exit 1
             fi
 
@@ -100,7 +88,6 @@ references:
           no_output_timeout: 30m
           command: |
             set -euo pipefail
-            source release.env
 
             cp Makefile.build Makefile.build.orig
             restore_makefile() {
@@ -116,9 +103,7 @@ references:
             echo "=== Modified Makefile.build for Ubuntu develop-snapshot ==="
             grep pkg-release Makefile.build
 
-            make -f Makefile.build \
-              ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" \
-              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
+            make -f Makefile.build
 
       - run:
           name: Isolate and Verify Ubuntu Package
@@ -192,7 +177,6 @@ references:
           no_output_timeout: 30m
           command: |
             set -euo pipefail
-            source release.env
 
             cp Makefile.build Makefile.build.orig
             restore_makefile() {
@@ -208,9 +192,7 @@ references:
             echo "=== Modified Makefile.build for CentOS/Rocky develop-snapshot ==="
             grep pkg-release Makefile.build
 
-            make -f Makefile.build \
-              ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" \
-              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
+            make -f Makefile.build
 
       - run:
           name: Isolate and Verify RPM Package
@@ -284,11 +266,7 @@ references:
           no_output_timeout: 30m
           command: |
             set -euo pipefail
-            source release.env
-
-            make -f Makefile.build \
-              ONLY_OFFICE_URL="${ONLYOFFICE_TAR_URL}" \
-              ONLY_OFFICE_SHA256="${ONLYOFFICE_TAR_SHA256:-}"
+            make -f Makefile.build
 
       - run:
           name: Isolate and Verify Platform Packages
@@ -591,7 +569,7 @@ jobs:
   build_u22_non_develop:
     working_directory: ~/zm-onlyoffice
     docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-22.04
+      - image: $DOCKER_REGISTRY/zm-base-os:devcore-22.04
         auth:
           username: $DOCKER_USER
           password: $DOCKER_PASS
