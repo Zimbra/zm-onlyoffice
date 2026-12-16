@@ -250,7 +250,30 @@ references:
           no_output_timeout: 30m
           command: |
             set -euo pipefail
-            make -f Makefile.build
+
+            if [[ "${USE_COMPILED_TARBALL:-false}" == "true" ]]; then
+              mapfile -t TARBALLS < <(
+                find build/dist_tarball -maxdepth 1 -type f \
+                  -name 'zimbra-onlyoffice-*.tar.gz' -print
+              )
+
+              if [[ "${#TARBALLS[@]}" -ne 1 ]]; then
+                echo "ERROR: Expected exactly one compiled OnlyOffice tarball; found ${#TARBALLS[@]}."
+                exit 1
+              fi
+
+              SOURCE_TARBALL="${TARBALLS[0]}"
+              LOCAL_TARBALL_DIR=".circleci-tarball-input"
+              mkdir -p "$LOCAL_TARBALL_DIR"
+              cp "$SOURCE_TARBALL" "$LOCAL_TARBALL_DIR/"
+              cp "${SOURCE_TARBALL}.sha256" "$LOCAL_TARBALL_DIR/"
+              ONLY_OFFICE_TARBALL="$LOCAL_TARBALL_DIR/$(basename "$SOURCE_TARBALL")"
+
+              echo "Packaging from compiled tarball: ${ONLY_OFFICE_TARBALL}"
+              make -f Makefile.build ONLY_OFFICE_TARBALL="$ONLY_OFFICE_TARBALL"
+            else
+              make -f Makefile.build
+            fi
 
       - run:
           name: Isolate and Verify Platform Packages
@@ -385,7 +408,8 @@ jobs:
     resource_class: large
 
     steps:
-      - checkout
+      - attach_workspace:
+          at: ..
 
       - setup_remote_docker
 
@@ -417,7 +441,7 @@ jobs:
       - persist_to_workspace:
           root: ..
           paths:
-            - zm-onlyoffice
+            - zm-onlyoffice/build/dist_tarball
 
   # Checkout and dependency preparation
   checkout:
@@ -541,6 +565,20 @@ jobs:
       PLATFORM_TAG: u20
     <<: *build_creation_steps_non_develop
 
+  # Manual end-to-end test: package the tarball built in this workflow.
+  build_u20_compiled_tarball:
+    working_directory: ~/zm-onlyoffice
+    docker:
+      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-20.04
+        auth:
+          username: $DOCKER_USER
+          password: $DOCKER_PASS
+    resource_class: medium
+    environment:
+      PLATFORM_TAG: u20
+      USE_COMPILED_TARBALL: "true"
+    <<: *build_creation_steps_non_develop
+
   # Non-develop CentOS/Rocky
   build_c9_non_develop:
     working_directory: ~/zm-onlyoffice
@@ -571,19 +609,32 @@ jobs:
 workflows:
   version: 2
 
-  # On-demand compilation workflow
+  # On-demand compilation and manual U20 handoff test
   tarball-compilation-workflow:
     when: << pipeline.parameters.compile_tarball >>
     jobs:
       - hold_compilation_start:
           type: approval
 
-      - compile_onlyoffice_tarball:
+      - checkout:
           requires:
             - hold_compilation_start
           context:
             - docker-dev-registry
+            - nexus-dev-artifactory
+
+      - compile_onlyoffice_tarball:
+          requires:
+            - checkout
+          context:
+            - docker-dev-registry
             - oracle
+
+      - build_u20_compiled_tarball:
+          requires:
+            - compile_onlyoffice_tarball
+          context:
+            - docker-dev-registry
 
   # Develop packaging workflow
   develop-workflow:
