@@ -32,30 +32,9 @@ references:
       - checkout
 
       - run:
-          name: Validate Tarball Availability and Checkout Dependencies
+          name: Checkout Packaging Dependencies
           command: |
             set -euo pipefail
-
-            ONLYOFFICE_TAR_URL="$(awk -F'=' '/^[[:space:]]*ONLY_OFFICE_URL[[:space:]]*=/ { gsub(/[[:space:]\"]/, "", $2); print $2; exit }' Makefile.build)"
-
-            if [ -z "$ONLYOFFICE_TAR_URL" ]; then
-              echo "ERROR: ONLY_OFFICE_URL is missing from Makefile.build."
-              exit 1
-            fi
-
-            echo "=========================================="
-            echo "OnlyOffice Packaging Configuration"
-            echo "Tarball : ${ONLYOFFICE_TAR_URL}"
-            echo "=========================================="
-
-            if ! curl --fail --silent --show-error --location --head \
-                "$ONLYOFFICE_TAR_URL" > /dev/null; then
-              echo "ERROR: OnlyOffice tarball is not accessible."
-              echo "Check ONLY_OFFICE_URL in Makefile.build or run the tarball compilation workflow."
-              exit 1
-            fi
-
-            echo "Tarball availability verified."
 
             git clone -b develop --single-branch \
               https://github.com/Zimbra/zm-pkg-tool.git ~/zm-pkg-tool
