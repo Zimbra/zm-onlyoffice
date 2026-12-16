@@ -431,7 +431,7 @@ ls -lh "${OUT_DIR}/${TARBALL_NAME}" "${OUT_DIR}/${TARBALL_NAME}.sha256"
 # Optional OCI staging upload.
 if [[ -n "${OCI_PAR_URL:-}" ]]; then
   PROJECT_NAME="${CIRCLE_PROJECT_REPONAME:-zm-onlyoffice}"
-  DEST_PATH="${PROJECT_NAME}/tarballs/${TARGET_OS}/${TARBALL_NAME}"
+  DEST_PATH="Zimbra/${PROJECT_NAME}/tarballs/${TARGET_OS}/${TARBALL_NAME}"
 
   echo "Uploading tarball to OCI staging: ${DEST_PATH}"
   curl --fail --silent --show-error \
