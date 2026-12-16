@@ -369,45 +369,6 @@ references:
             bash ../zm-nexus/scripts/publish-packages-to-nexus.sh \
               "build/dist_flat"
 
-  # OCI upload
-  upload_s3_job_steps: &upload_s3_job_steps
-    docker:
-      - image: cimg/python:3.10
-    resource_class: small
-
-    steps:
-      - attach_workspace:
-          at: ..
-
-      - run:
-          name: Create and Upload Package Archive to OCI
-          command: |
-            set -euo pipefail
-
-            : "${OCI_PAR_URL:?OCI_PAR_URL is not set}"
-
-            if [ ! -d build/dist_workspace ]; then
-              echo "ERROR: Package workspace not found."
-              exit 1
-            fi
-
-            if ! find build/dist_workspace -type f \
-              \( -name "*.deb" -o -name "*.x86_64.rpm" \) | grep -q .; then
-              echo "ERROR: No Linux packages available for upload."
-              exit 1
-            fi
-
-            zip -r "$CIRCLE_PROJECT_REPONAME.zip" build/dist_workspace
-
-            ZIP_FILE_PATH="$CIRCLE_PROJECT_USERNAME/$CIRCLE_PROJECT_REPONAME/$CIRCLE_BRANCH-$CIRCLE_BUILD_NUM/archives/$CIRCLE_PROJECT_REPONAME.zip"
-
-            curl --fail --silent --show-error \
-              --connect-timeout 30 --max-time 1800 \
-              --upload-file "$CIRCLE_PROJECT_REPONAME.zip" \
-              "${OCI_PAR_URL%/}/$ZIP_FILE_PATH"
-
-            echo "Artifacts uploaded to $ZIP_FILE_PATH"
-
 ############################################################################
 jobs:
   # On-demand source compilation
@@ -452,6 +413,11 @@ jobs:
 
       - store_artifacts:
           path: build/dist_tarball
+
+      - persist_to_workspace:
+          root: ..
+          paths:
+            - zm-onlyoffice
 
   # Checkout and dependency preparation
   checkout:
@@ -594,13 +560,8 @@ jobs:
           username: $DOCKER_USER
           password: $DOCKER_PASS
     resource_class: medium
-    environment:
-      PLATFORM_TAG: c8
     <<: *build_creation_steps_non_develop
 
-  upload_to_s3:
-    working_directory: ~/zm-onlyoffice
-    <<: *upload_s3_job_steps
 
 ############################################################################
 workflows:
@@ -693,19 +654,3 @@ workflows:
       - build_c8_non_develop:
           requires: [checkout]
           context: [docker-dev-registry]
-
-      - upload_to_s3_hold:
-          type: approval
-          requires:
-            - build_u24_non_develop
-            - build_u22_non_develop
-            - build_u20_non_develop
-            - build_c9_non_develop
-            - build_c8_non_develop
-
-      - upload_to_s3:
-          context:
-            - oracle
-            - docker-dev-registry
-          requires:
-            - upload_to_s3_hold
