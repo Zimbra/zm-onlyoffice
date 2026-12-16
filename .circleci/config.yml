@@ -12,6 +12,11 @@ parameters:
     default: ""
     description: "Optional: Override OnlyOffice version tag when compiling from source"
 
+  server_branch:
+    type: string
+    default: ""
+    description: "Optional Zimbra zm-onlyoffice server branch; empty uses the script default"
+
 ############################################################################
 references:
   when_develop_workflow: &when_develop_workflow
@@ -442,7 +447,8 @@ jobs:
             chmod +x scripts/build_onlyoffice_tarball.sh
 
             bash scripts/build_onlyoffice_tarball.sh \
-              "${ONLYOFFICE_VERSION_OVERRIDE}" "u14" "linux_64"
+              "${ONLYOFFICE_VERSION_OVERRIDE}" "u14" "linux_64" \
+              "<< pipeline.parameters.server_branch >>"
 
       - store_artifacts:
           path: build/dist_tarball
@@ -517,8 +523,6 @@ jobs:
           username: $DOCKER_USER
           password: $DOCKER_PASS
     resource_class: medium
-    environment:
-      PLATFORM_TAG: c8
     <<: *build_and_isolate_c8c9
 
   publish_packages:
