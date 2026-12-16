@@ -489,6 +489,8 @@ jobs:
           username: $DOCKER_USER
           password: $DOCKER_PASS
     resource_class: medium
+    environment:
+      PLATFORM_TAG: c8
     <<: *build_and_isolate_c8c9
 
   publish_packages:
@@ -560,6 +562,8 @@ jobs:
           username: $DOCKER_USER
           password: $DOCKER_PASS
     resource_class: medium
+    environment:
+      PLATFORM_TAG: c8
     <<: *build_creation_steps_non_develop
 
 
