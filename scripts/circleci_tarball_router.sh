@@ -16,8 +16,7 @@ needs_new_tarball() {
     DocService/public/healthcheck.docx|\
     FileConverter/bin/DoctRenderer.config|\
     Metrics/config/config.js|\
-    LICENSE.txt|3rd-Party.txt|schema/*|branding/*|license/*|\
-    scripts/build_onlyoffice_tarball.sh)
+    LICENSE.txt|3rd-Party.txt|schema/*|branding/*|license/*)
       return 0
       ;;
 
