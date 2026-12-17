@@ -36,6 +36,28 @@ references:
     steps:
       - checkout
 
+      - setup_remote_docker
+
+      - run:
+          name: Install Docker CLI
+          command: |
+            set -euo pipefail
+            if ! command -v docker >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io
+            fi
+            docker version
+
+      - run:
+          name: Select and prepare OnlyOffice tarball
+          no_output_timeout: 10h
+          command: |
+            bash scripts/circleci_tarball_router.sh prepare \
+              "<< pipeline.git.base_revision >>" \
+              "<< pipeline.parameters.compile_tarball >>" \
+              "<< pipeline.parameters.override_version_tag >>" \
+              "<< pipeline.parameters.server_branch >>"
+
       - run:
           name: Checkout Packaging Dependencies
           command: |
@@ -87,7 +109,7 @@ references:
             echo "=== Modified Makefile.build for Ubuntu develop-snapshot ==="
             grep pkg-release Makefile.build
 
-            make -f Makefile.build
+            bash scripts/circleci_tarball_router.sh package
 
       - run:
           name: Isolate and Verify Ubuntu Package
@@ -176,7 +198,7 @@ references:
             echo "=== Modified Makefile.build for CentOS/Rocky develop-snapshot ==="
             grep pkg-release Makefile.build
 
-            make -f Makefile.build
+            bash scripts/circleci_tarball_router.sh package
 
       - run:
           name: Isolate and Verify RPM Package
@@ -251,29 +273,7 @@ references:
           command: |
             set -euo pipefail
 
-            if [[ "${USE_COMPILED_TARBALL:-false}" == "true" ]]; then
-              mapfile -t TARBALLS < <(
-                find build/dist_tarball -maxdepth 1 -type f \
-                  -name 'zimbra-onlyoffice-*.tar.gz' -print
-              )
-
-              if [[ "${#TARBALLS[@]}" -ne 1 ]]; then
-                echo "ERROR: Expected exactly one compiled OnlyOffice tarball; found ${#TARBALLS[@]}."
-                exit 1
-              fi
-
-              SOURCE_TARBALL="${TARBALLS[0]}"
-              LOCAL_TARBALL_DIR=".circleci-tarball-input"
-              mkdir -p "$LOCAL_TARBALL_DIR"
-              cp "$SOURCE_TARBALL" "$LOCAL_TARBALL_DIR/"
-              cp "${SOURCE_TARBALL}.sha256" "$LOCAL_TARBALL_DIR/"
-              ONLY_OFFICE_TARBALL="$LOCAL_TARBALL_DIR/$(basename "$SOURCE_TARBALL")"
-
-              echo "Packaging from compiled tarball: ${ONLY_OFFICE_TARBALL}"
-              make -f Makefile.build ONLY_OFFICE_TARBALL="$ONLY_OFFICE_TARBALL"
-            else
-              make -f Makefile.build
-            fi
+            bash scripts/circleci_tarball_router.sh package
 
       - run:
           name: Isolate and Verify Platform Packages
@@ -452,7 +452,7 @@ jobs:
         auth:
           username: $DOCKER_USER
           password: $DOCKER_PASS
-    resource_class: small
+    resource_class: large
     <<: *checkout_job_steps
 
   # Develop Ubuntu jobs
@@ -644,6 +644,7 @@ workflows:
           context:
             - docker-dev-registry
             - nexus-dev-artifactory
+            - oracle
 
       - build_u24:
           requires: [checkout]
@@ -689,6 +690,7 @@ workflows:
           context:
             - docker-dev-registry
             - nexus-dev-artifactory
+            - oracle
 
       - build_u24_non_develop:
           requires: [checkout]
