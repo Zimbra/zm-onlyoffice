@@ -57,6 +57,9 @@ references:
               "<< pipeline.parameters.compile_tarball >>" \
               "<< pipeline.parameters.override_version_tag >>" \
               "<< pipeline.parameters.server_branch >>"
+       - store_artifacts:
+          path: build/dist_tarball
+          destination: onlyoffice-tarball
 
       - run:
           name: Checkout Packaging Dependencies
