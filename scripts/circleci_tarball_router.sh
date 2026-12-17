@@ -17,16 +17,22 @@ needs_new_tarball() {
     FileConverter/bin/DoctRenderer.config|\
     Metrics/config/config.js|\
     LICENSE.txt|3rd-Party.txt|schema/*|branding/*|license/*|\
-    bin/createdb.sql|bin/jq|bin/process_id.json|\
     scripts/build_onlyoffice_tarball.sh)
       return 0
       ;;
-    Makefile.build|pkg-build.pl|scripts/preinst.sh|scripts/postinst.sh|\
-    bin/zmonlyofficeconfig|.circleci/*|.github/*|.gitignore|.travis.yml|\
-    Readme.md|CHANGELOG.md|3DPARTY.md|tests/*|3d-party-lic-report/*|\
+
+    Makefile.build|pkg-build.pl|\
+    scripts/preinst.sh|scripts/postinst.sh|\
+    scripts/circleci_tarball_router.sh|\
+    bin/zmonlyofficeconfig|\
+    bin/createdb.sql|bin/jq|bin/process_id.json|\
+    .circleci/*|.github/*|.gitignore|.travis.yml|\
+    Readme.md|CHANGELOG.md|3DPARTY.md|tests/*|\
+    3d-party-lic-report/*|\
     SpellChecker/package.json|SpellChecker/npm-shrinkwrap.json)
       return 1
       ;;
+
     *)
       echo "Unmapped path; using the safe new-tarball route: $1"
       return 0
@@ -48,7 +54,7 @@ case "${1:-}" in
 
     COMPILE=false
 
-    if [[ -z "$BASE_REVISION" ]] ||
+    if [[ -z "$BASE_REVISION" ]] || \
        ! git cat-file -e "${BASE_REVISION}^{commit}" 2>/dev/null; then
       echo "No usable base commit; using the safe new-tarball route."
       COMPILE=true
@@ -63,9 +69,22 @@ case "${1:-}" in
 
     if [[ "$COMPILE" == "true" ]]; then
       echo "Decision: compile a new tarball."
-      : "${OCI_PAR_URL:?OCI_PAR_URL is required for tarball upload}"
-      bash scripts/build_onlyoffice_tarball.sh \
-        "$VERSION" "u14" "linux_64" "$SERVER_BRANCH"
+
+      # Upload only from release branches. Feature and test branches keep
+      # the tarball in the CircleCI workspace for package jobs.
+      case "${CIRCLE_BRANCH:-}" in
+        release/*|zimbra/release/*)
+          : "${OCI_PAR_URL:?OCI_PAR_URL is required for release tarball upload}"
+          echo "Release branch: OCI tarball upload is enabled."
+          bash scripts/build_onlyoffice_tarball.sh \
+            "$VERSION" "u14" "linux_64" "$SERVER_BRANCH"
+          ;;
+        *)
+          echo "Non-release branch: tarball will stay in the CircleCI workspace."
+          env -u OCI_PAR_URL bash scripts/build_onlyoffice_tarball.sh \
+            "$VERSION" "u14" "linux_64" "$SERVER_BRANCH"
+          ;;
+      esac
     else
       echo "Decision: use the existing tarball."
     fi
