@@ -138,6 +138,16 @@ references:
 
             echo "Generated packages:"
             ls -lh "$OUTPUT_DIR"
+            PACKAGE="${PACKAGES[0]}"
+            CHECK_DIR="$(mktemp -d)"
+            dpkg-deb -x "$PACKAGE" "$CHECK_DIR"
+
+            for file in createdb.sql jq process_id.json zmonlyofficeconfig; do
+              cmp "bin/$file" "$CHECK_DIR/opt/zimbra/onlyoffice/bin/$file"
+            done
+
+            test -x "$CHECK_DIR/opt/zimbra/onlyoffice/bin/jq"
+            echo "All four bin files match the repository copies in the package."
 
       - run:
           name: Install and Verify Ubuntu Package
