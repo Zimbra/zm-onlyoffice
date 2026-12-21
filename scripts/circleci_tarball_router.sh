@@ -39,12 +39,80 @@ needs_new_tarball() {
   esac
 }
 
+encode_branch() {
+  python3 - "$1" <<'PY'
+from urllib.parse import quote
+import sys
+print(quote(sys.argv[1], safe=""))
+PY
+}
+
+tarball_name() {
+  printf 'zimbra-onlyoffice-%s.tar.gz' "$1"
+}
+
+oci_object_url() {
+  local version="$1"
+  local branch="$2"
+  local branch_key
+  local name
+
+  : "${OCI_PAR_URL:?OCI_PAR_URL is required for OCI tarball access}"
+
+  branch_key="$(encode_branch "$branch")"
+  name="$(tarball_name "$version")"
+
+  printf '%s/Zimbra/zm-onlyoffice/tarballs/branches/%s/%s/%s' \
+    "${OCI_PAR_URL%/}" "$branch_key" "$version" "$name"
+}
+
+download_tarball() {
+  local version="$1"
+  local branch="$2"
+  local url="$3"
+  local output_dir="build/dist_tarball"
+  local name
+  local tarball
+  local checksum
+
+  name="$(tarball_name "$version")"
+  tarball="${output_dir}/${name}"
+  checksum="${tarball}.sha256"
+
+  mkdir -p "$output_dir"
+
+  echo "Downloading branch tarball from OCI: $url"
+  curl --fail --silent --show-error --location --path-as-is \
+    "$url" -o "$tarball"
+
+  echo "Downloading tarball checksum from OCI."
+  curl --fail --silent --show-error --location --path-as-is \
+    "${url}.sha256" -o "$checksum"
+
+  (
+    cd "$output_dir"
+    sha256sum -c "${name}.sha256"
+  )
+
+  echo "Reusing OCI tarball for branch ${branch}: ${tarball}"
+}
+
 case "${1:-}" in
   prepare)
     BASE_REVISION="${2:-}"
     MANUAL_COMPILE="${3:-false}"
     VERSION="${4:-}"
     SERVER_BRANCH="${5:-${CIRCLE_BRANCH:-}}"
+
+    if [[ -z "$VERSION" ]]; then
+      echo "ERROR: OnlyOffice version is required." >&2
+      exit 1
+    fi
+
+    if [[ -z "$SERVER_BRANCH" ]]; then
+      echo "ERROR: CircleCI branch is empty; cannot select a tarball." >&2
+      exit 1
+    fi
 
     if [[ "$MANUAL_COMPILE" == "true" ]]; then
       echo "Manual compile workflow will handle compilation."
@@ -67,25 +135,15 @@ case "${1:-}" in
     fi
 
     if [[ "$COMPILE" == "true" ]]; then
-      echo "Decision: compile a new tarball."
+      echo "Decision: compile a new tarball for branch ${SERVER_BRANCH}."
+      : "${OCI_PAR_URL:?OCI_PAR_URL is required to store the branch tarball}"
 
-      # Upload only from release branches. Feature and test branches keep
-      # the tarball in the CircleCI workspace for package jobs.
-      case "${CIRCLE_BRANCH:-}" in
-        release/*|zimbra/release/*)
-          : "${OCI_PAR_URL:?OCI_PAR_URL is required for release tarball upload}"
-          echo "Release branch: OCI tarball upload is enabled."
-          bash scripts/build_onlyoffice_tarball.sh \
-            "$VERSION" "u14" "linux_64" "$SERVER_BRANCH"
-          ;;
-        *)
-          echo "Non-release branch: tarball will stay in the CircleCI workspace."
-          env -u OCI_PAR_URL bash scripts/build_onlyoffice_tarball.sh \
-            "$VERSION" "u14" "linux_64" "$SERVER_BRANCH"
-          ;;
-      esac
+      bash scripts/build_onlyoffice_tarball.sh \
+        "$VERSION" "u14" "linux_64" "$SERVER_BRANCH"
     else
-      echo "Decision: use the existing tarball."
+      echo "Decision: reuse the latest tarball for branch ${SERVER_BRANCH}."
+      URL="$(oci_object_url "$VERSION" "$SERVER_BRANCH")"
+      download_tarball "$VERSION" "$SERVER_BRANCH" "$URL"
     fi
     ;;
 
@@ -116,8 +174,8 @@ case "${1:-}" in
       echo "Packaging with compiled tarball: $LOCAL_TARBALL"
       make -f Makefile.build ONLY_OFFICE_TARBALL="$LOCAL_TARBALL"
     else
-      echo "No compiled tarball in workspace; using the existing tarball URL."
-      make -f Makefile.build
+      echo "ERROR: No tarball is available. Run prepare first so the branch tarball is downloaded." >&2
+      exit 1
     fi
     ;;
 
