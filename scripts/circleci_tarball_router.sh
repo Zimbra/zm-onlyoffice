@@ -35,7 +35,6 @@ needs_new_tarball() {
     scripts/preinst.sh|scripts/postinst.sh|\
     scripts/circleci_tarball_router.sh|\
     scripts/build_onlyoffice_tarball.sh|\
-    release.env|\
     bin/zmonlyofficeconfig|\
     bin/createdb.sql|bin/jq|bin/process_id.json|\
     .circleci/*|.github/*|.gitignore|.travis.yml|\
