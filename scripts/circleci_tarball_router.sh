@@ -46,6 +46,7 @@ needs_new_tarball() {
       ;;
 
     *)
+      echo "tarball-router: unmapped-path; using safe compile route: $1"
       return 0
       ;;
   esac
@@ -120,20 +121,30 @@ stored_fingerprint() {
 }
 
 reuse_oci_tarball() {
-  local base="$1" name="$2" out="build/dist_tarball"
+  local base="$1" name="$2" object_key="$3"
+  local out="build/dist_tarball"
 
   rm -rf "$out"
   mkdir -p "$out"
 
+  echo "tarball-router: reuse-source=OCI"
+  echo "tarball-router: downloading-object=${object_key}"
+
   if [[ "$(http_download "${base}/${name}" "${out}/${name}")" != "200" ]] ||
-     [[ "$(http_download "${base}/${name}.sha256" "${out}/${name}.sha256")" != "200" ]] ||
-     ! (cd "$out" && sha256sum -c "${name}.sha256"); then
-    echo "tarball-router: reuse-failed: tarball missing or checksum mismatch"
+     [[ "$(http_download "${base}/${name}.sha256" "${out}/${name}.sha256")" != "200" ]]; then
+    echo "tarball-router: reuse-failed: OCI tarball or checksum download failed"
     rm -rf "$out"
     return 1
   fi
 
-  echo "tarball-router: reused: ${out}/${name}"
+  if ! (cd "$out" && sha256sum -c "${name}.sha256"); then
+    echo "tarball-router: reuse-failed: checksum mismatch"
+    rm -rf "$out"
+    return 1
+  fi
+
+  echo "tarball-router: checksum=OK"
+  echo "tarball-router: reused-for-packaging=${out}/${name}"
 }
 
 compile_and_publish() {
@@ -143,7 +154,7 @@ compile_and_publish() {
   base="$(oci_folder_url "$version")"
   name="$(tarball_name "$version")"
 
-  echo "tarball-router: invalidating-fingerprint: ${base}/${name}.srcfp"
+  echo "tarball-router: invalidating-fingerprint: ${OCI_ROOT_DIR}/$(encode_branch "$CIRCLE_BRANCH")/${version}/${name}.srcfp"
   if ! put_text "${base}/${name}.srcfp" "building"; then
     echo "tarball-router: ERROR: cannot write to OCI, check OCI_PAR_URL" >&2
     exit 1
@@ -189,6 +200,8 @@ case "${1:-}" in
 
     BASE="$(oci_folder_url "$VERSION")"
     NAME="$(tarball_name "$VERSION")"
+    BRANCH_KEY="$(encode_branch "$CIRCLE_BRANCH")"
+    OBJECT_KEY="${OCI_ROOT_DIR}/${BRANCH_KEY}/${VERSION}/${NAME}"
 
     FINGERPRINT="$(source_fingerprint "$VERSION")"
     STORED="$(stored_fingerprint "$BASE" "$NAME")"
@@ -197,10 +210,17 @@ case "${1:-}" in
     echo "tarball-router: fingerprint-current=${FINGERPRINT}"
     echo "tarball-router: fingerprint-oci=${STORED:-none}"
 
-    if [[ -n "$STORED" && "$STORED" == "$FINGERPRINT" ]] &&
-       reuse_oci_tarball "$BASE" "$NAME"; then
-      echo "tarball-router: decision=reuse"
+    if [[ -n "$STORED" && "$STORED" == "$FINGERPRINT" ]]; then
+      echo "tarball-router: source-status=unchanged; fingerprints match"
+
+      if reuse_oci_tarball "$BASE" "$NAME" "$OBJECT_KEY"; then
+        echo "tarball-router: decision=reuse"
+      else
+        echo "tarball-router: decision=compile; OCI reuse failed"
+        compile_and_publish "$VERSION" "$SERVER_BRANCH" "$FINGERPRINT"
+      fi
     else
+      echo "tarball-router: source-status=changed or no stored fingerprint"
       echo "tarball-router: decision=compile"
       compile_and_publish "$VERSION" "$SERVER_BRANCH" "$FINGERPRINT"
     fi
