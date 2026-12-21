@@ -15,7 +15,7 @@ parameters:
   server_branch:
     type: string
     default: ""
-    description: "Optional Zimbra zm-onlyoffice server branch; empty uses the script default"
+    description: "Optional Zimbra zm-onlyoffice server branch; empty uses the pipeline branch"
 
 ############################################################################
 references:
@@ -57,9 +57,6 @@ references:
               "<< pipeline.parameters.compile_tarball >>" \
               "<< pipeline.parameters.override_version_tag >>" \
               "<< pipeline.parameters.server_branch >>"
-      - store_artifacts:
-          path: build/dist_tarball
-          destination: onlyoffice-tarball
 
       - run:
           name: Checkout Packaging Dependencies
@@ -440,12 +437,8 @@ jobs:
           name: Build OnlyOffice Tarball From Source
           no_output_timeout: 10h
           command: |
-            : "${OCI_PAR_URL:?OCI_PAR_URL is required for tarball upload}"
-
-            chmod +x scripts/build_onlyoffice_tarball.sh
-
-            bash scripts/build_onlyoffice_tarball.sh \
-              "${ONLYOFFICE_VERSION_OVERRIDE}" "u14" "linux_64" \
+            bash scripts/circleci_tarball_router.sh compile \
+              "${ONLYOFFICE_VERSION_OVERRIDE}" \
               "<< pipeline.parameters.server_branch >>"
 
       - store_artifacts:
