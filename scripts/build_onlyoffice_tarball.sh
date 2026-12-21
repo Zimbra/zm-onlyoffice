@@ -438,23 +438,31 @@ grep -Fx 'zimbra-onlyoffice/documentserver/server/DocService/docservice' \
 echo "Generated tarball:"
 ls -lh "${OUT_DIR}/${TARBALL_NAME}" "${OUT_DIR}/${TARBALL_NAME}.sha256"
 
-# Optional OCI staging upload.
+# Upload the branch/version tarball to OCI for later pipeline reuse.
 if [[ -n "${OCI_PAR_URL:-}" ]]; then
-  PROJECT_NAME="${CIRCLE_PROJECT_REPONAME:-zm-onlyoffice}"
-  DEST_PATH="Zimbra/${PROJECT_NAME}/tarballs/${TARGET_OS}/${TARBALL_NAME}"
+  BRANCH_KEY="$(
+    python3 - "$CIRCLE_BRANCH" <<'PY'
+from urllib.parse import quote
+import sys
+print(quote(sys.argv[1], safe=""))
+PY
+  )"
 
-  echo "Uploading tarball to OCI staging: ${DEST_PATH}"
-  curl --fail --silent --show-error \
+  DEST_PATH="Zimbra/zm-onlyoffice/tarballs/branches/${BRANCH_KEY}/${VERSION}/${TARBALL_NAME}"
+
+  echo "Uploading branch tarball to OCI: ${DEST_PATH}"
+  curl --fail --silent --show-error --path-as-is \
     --upload-file "${OUT_DIR}/${TARBALL_NAME}" \
     "${OCI_PAR_URL%/}/${DEST_PATH}"
 
-  curl --fail --silent --show-error \
+  curl --fail --silent --show-error --path-as-is \
     --upload-file "${OUT_DIR}/${TARBALL_NAME}.sha256" \
     "${OCI_PAR_URL%/}/${DEST_PATH}.sha256"
 
-  echo "OCI staging upload completed."
+  echo "OCI branch tarball upload completed."
 else
-  echo "OCI_PAR_URL is not set; files remain in ${OUT_DIR}."
+  echo "ERROR: OCI_PAR_URL is required to persist branch tarballs for later reuse." >&2
+  exit 1
 fi
 
 echo "============================================================"
