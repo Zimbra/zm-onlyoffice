@@ -440,6 +440,7 @@ ls -lh "${OUT_DIR}/${TARBALL_NAME}" "${OUT_DIR}/${TARBALL_NAME}.sha256"
 
 # Upload the branch/version tarball to OCI for later pipeline reuse.
 if [[ -n "${OCI_PAR_URL:-}" ]]; then
+  : "${CIRCLE_BRANCH:?CIRCLE_BRANCH is required for OCI tarball upload}"
   BRANCH_KEY="$(
     python3 - "$CIRCLE_BRANCH" <<'PY'
 from urllib.parse import quote
