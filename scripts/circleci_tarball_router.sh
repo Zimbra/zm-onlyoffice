@@ -10,7 +10,6 @@ if [[ -f release.env ]]; then
   source release.env
 fi
 
-DEFAULT_VERSION="${ONLYOFFICE_VERSION:-v7.2.2.56}"
 TARGET_OS="u14"
 ARCH="linux_64"
 OCI_ROOT_DIR="Zimbra/zm-onlyoffice/tarballs/branches"
@@ -175,8 +174,12 @@ compile_and_publish() {
 }
 
 resolve_version() {
-  VERSION="${1:-}"
-  VERSION="${VERSION:-$DEFAULT_VERSION}"
+  VERSION="${1:-${ONLYOFFICE_VERSION:-}}"
+  if [[ -z "$VERSION" ]]; then
+    echo "tarball-router: ERROR: OnlyOffice version is missing; set ONLYOFFICE_VERSION in release.env or provide an override." >&2
+    exit 1
+  fi
+
   if [[ ! "$VERSION" =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
     echo "tarball-router: ERROR: invalid OnlyOffice version: $VERSION" >&2
     exit 1
