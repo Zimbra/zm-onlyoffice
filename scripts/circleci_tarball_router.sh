@@ -27,14 +27,15 @@ needs_new_tarball() {
     DocService/public/healthcheck.docx|\
     FileConverter/bin/DoctRenderer.config|\
     Metrics/config/config.js|\
-    LICENSE.txt|3rd-Party.txt|schema/*|branding/*|license/*|\
-    scripts/build_onlyoffice_tarball.sh)
+    LICENSE.txt|3rd-Party.txt|schema/*|branding/*|license/*)
       return 0
       ;;
 
     Makefile.build|pkg-build.pl|\
     scripts/preinst.sh|scripts/postinst.sh|\
     scripts/circleci_tarball_router.sh|\
+    scripts/build_onlyoffice_tarball.sh|\
+    release.env|\
     bin/zmonlyofficeconfig|\
     bin/createdb.sql|bin/jq|bin/process_id.json|\
     .circleci/*|.github/*|.gitignore|.travis.yml|\
