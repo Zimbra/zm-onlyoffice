@@ -26,8 +26,7 @@ stage-zimbra-onlyoffice-pkg: downloads
 	rm -rf build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/._.DS_Store
 
 zimbra-onlyoffice-pkg: stage-zimbra-onlyoffice-pkg
-	log_file="$$(mktemp)"; \
-	if ./pkg-build.pl \
+	./pkg-build.pl \
 		--pkg-version=$(ONLY_OFFICE_VERSION).$(shell git log --format=%at -1) \
 		--pkg-release=1 \
 		--pkg-name=zimbra-onlyoffice \
@@ -35,19 +34,8 @@ zimbra-onlyoffice-pkg: stage-zimbra-onlyoffice-pkg
 		--pkg-summary="Zimbra onlyoffice package" \
 		--pkg-pre-install-script='scripts/preinst.sh' \
 		--pkg-post-install-script='scripts/postinst.sh' \
-		--pkg-installs='/opt/zimbra/onlyoffice/*' \
-		>"$$log_file" 2>&1; then \
-		echo "Package build successful."; \
-		grep -E 'Wrote:|Successfully built|RPM build errors|DEB build' "$$log_file" | tail -n 5 || true; \
-	else \
-		status=$$?; \
-		echo "ERROR: Package build failed. Last log lines:" >&2; \
-		tail -n 50 "$$log_file" >&2; \
-		rm -f "$$log_file"; \
-		exit "$$status"; \
-	fi; \
-	rm -f "$$log_file"
-
+		--pkg-installs='/opt/zimbra/onlyoffice/*'
+		
 downloads:
 	mkdir -p downloads
 	if [ -n "$(ONLY_OFFICE_TARBALL)" ]; then \
