@@ -49,7 +49,7 @@ downloads:
 	else \
 		test -n "$(ONLYOFFICE_VERSION)" || { echo "ERROR: ONLYOFFICE_VERSION is missing from release.env."; exit 1; }; \
 		echo "Downloading OnlyOffice tarball: $(ONLY_OFFICE_URL)"; \
-		wget -q -O downloads/zimbra-onlyoffice.tar.gz "$(ONLY_OFFICE_URL)"; \
+		wget -O downloads/zimbra-onlyoffice.tar.gz "$(ONLY_OFFICE_URL)"; \
 	fi
 	tar -xf downloads/zimbra-onlyoffice.tar.gz -C downloads
 	mv downloads/zimbra-onlyoffice downloads/onlyoffice
