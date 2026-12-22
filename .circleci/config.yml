@@ -611,7 +611,7 @@ jobs:
     <<: *build_creation_steps_non_develop
 
   # Non-develop package ZIP upload to OCI
-  upload_packages_to_oci_s3:
+  upload_pkgs_to_oci_s3:
     working_directory: ~/zm-onlyoffice
     docker:
       - image: cimg/python:3.10
@@ -774,7 +774,7 @@ workflows:
           requires: [checkout]
           context: [docker-dev-registry]
 
-      - hold_s3_package_upload:
+      - hold_s3_pkg_upload:
           type: approval
           requires:
             - build_u24_non_develop
@@ -783,8 +783,8 @@ workflows:
             - build_c9_non_develop
             - build_c8_non_develop
 
-      - upload_packages_to_oci_s3:
+      - upload_pkgs_to_oci_s3:
           requires:
-            - hold_s3_package_upload
+            - hold_s3_pkg_upload
           context:
             - oracle
