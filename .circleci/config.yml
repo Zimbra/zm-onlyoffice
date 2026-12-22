@@ -610,6 +610,62 @@ jobs:
       PLATFORM_TAG: c8
     <<: *build_creation_steps_non_develop
 
+  # Non-develop package ZIP upload to OCI
+  upload_packages_to_oci:
+    working_directory: ~/zm-onlyoffice
+    docker:
+      - image: cimg/python:3.10
+    resource_class: small
+    environment:
+      ONLYOFFICE_VERSION_OVERRIDE: "<< pipeline.parameters.override_version_tag >>"
+    steps:
+      - attach_workspace:
+          at: ..
+
+      - run:
+          name: Zip packages and upload to OCI
+          command: |
+            set -euo pipefail
+
+            : "${OCI_PAR_URL:?OCI_PAR_URL is not set}"
+
+            VERSION="${ONLYOFFICE_VERSION_OVERRIDE:-}"
+            if [[ -z "$VERSION" ]]; then
+              if [[ -f release.env ]]; then
+                # shellcheck disable=SC1091
+                source release.env
+              fi
+              VERSION="${ONLYOFFICE_VERSION:-}"
+            fi
+
+            if [[ ! "$VERSION" =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
+              echo "upload-packages-to-oci: ERROR: invalid or missing OnlyOffice version: '${VERSION}'" >&2
+              exit 1
+            fi
+
+            for tag in u24 u22 u20 c9 c8; do
+              mapfile -t FILES < <(
+                find "build/dist_workspace/${tag}" -maxdepth 1 -type f \
+                  \( -name "*.deb" -o -name "*.x86_64.rpm" \) 2>/dev/null
+              )
+              if [[ "${#FILES[@]}" -eq 0 ]]; then
+                echo "upload-packages-to-oci: ERROR: no package found for ${tag}" >&2
+                exit 1
+              fi
+            done
+
+            BRANCH_KEY="$(python3 -c 'import os; from urllib.parse import quote; print(quote(os.environ["CIRCLE_BRANCH"], safe=""))')"
+            ZIP_NAME="zimbra-onlyoffice-packages-${VERSION}-${CIRCLE_BUILD_NUM}.zip"
+            OBJECT_PATH="Zimbra/zm-onlyoffice/${BRANCH_KEY}/${VERSION}/${ZIP_NAME}"
+
+            zip -qr "$ZIP_NAME" build/dist_workspace
+            ls -lh "$ZIP_NAME"
+
+            curl --fail --silent --show-error --retry 3 --path-as-is \
+              --upload-file "$ZIP_NAME" "${OCI_PAR_URL%/}/${OBJECT_PATH}"
+
+            echo "upload-packages-to-oci: uploaded: ${OBJECT_PATH}"
+
 
 ############################################################################
 workflows:
@@ -717,3 +773,18 @@ workflows:
       - build_c8_non_develop:
           requires: [checkout]
           context: [docker-dev-registry]
+
+      - hold_package_upload:
+          type: approval
+          requires:
+            - build_u24_non_develop
+            - build_u22_non_develop
+            - build_u20_non_develop
+            - build_c9_non_develop
+            - build_c8_non_develop
+
+      - upload_packages_to_oci:
+          requires:
+            - hold_package_upload
+          context:
+            - oracle
