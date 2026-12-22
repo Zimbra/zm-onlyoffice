@@ -232,6 +232,7 @@ case "${1:-}" in
     NAME="$(tarball_name "$VERSION")"
     BRANCH_KEY="$(encode_branch "$CIRCLE_BRANCH")"
     OBJECT_KEY="${OCI_ROOT_DIR}/${BRANCH_KEY}/${VERSION}/${NAME}"
+    SOURCE_INFO_FILE="build/dist_tarball/tarball-source.txt"
 
     FINGERPRINT="$(source_fingerprint "$VERSION")"
     STORED="$(stored_fingerprint "$BASE" "$NAME")"
@@ -246,14 +247,17 @@ case "${1:-}" in
 
       if reuse_oci_tarball "$BASE" "$NAME" "$OBJECT_KEY"; then
         echo "tarball-router: decision=reuse"
+        printf 'oci-reused|%s\n' "$OBJECT_KEY" > "$SOURCE_INFO_FILE"
       else
         echo "tarball-router: decision=compile; OCI reuse failed"
         compile_and_publish "$VERSION" "$SERVER_BRANCH" "$FINGERPRINT"
+        printf 'compiled-this-run|%s\n' "$OBJECT_KEY" > "$SOURCE_INFO_FILE"
       fi
     else
       echo "tarball-router: source-status=changed or no stored fingerprint"
       echo "tarball-router: decision=compile"
       compile_and_publish "$VERSION" "$SERVER_BRANCH" "$FINGERPRINT"
+      printf 'compiled-this-run|%s\n' "$OBJECT_KEY" > "$SOURCE_INFO_FILE"
     fi
     ;;
 
@@ -269,6 +273,12 @@ case "${1:-}" in
     FINGERPRINT="$(source_fingerprint "$VERSION")"
     echo "tarball-router: decision=forced-compile"
     compile_and_publish "$VERSION" "$SERVER_BRANCH" "$FINGERPRINT"
+
+    NAME="$(tarball_name "$VERSION")"
+    BRANCH_KEY="$(encode_branch "$CIRCLE_BRANCH")"
+    OBJECT_KEY="${OCI_ROOT_DIR}/${BRANCH_KEY}/${VERSION}/${NAME}"
+    printf 'compiled-this-run|%s\n' "$OBJECT_KEY" \
+      > "build/dist_tarball/tarball-source.txt"
     ;;
 
   package)
@@ -292,6 +302,25 @@ case "${1:-}" in
       echo "tarball-router: ERROR: tarball checksum is missing" >&2
       exit 1
     }
+
+    SOURCE_INFO_FILE="build/dist_tarball/tarball-source.txt"
+    if [[ -f "$SOURCE_INFO_FILE" ]]; then
+      IFS='|' read -r SOURCE_KIND SOURCE_DETAIL < "$SOURCE_INFO_FILE"
+
+      case "$SOURCE_KIND" in
+        compiled-this-run)
+          echo "Using OnlyOffice tarball compiled in this CircleCI run: ${SOURCE_DETAIL}"
+          ;;
+        oci-reused)
+          echo "Using existing OnlyOffice tarball from OCI: ${SOURCE_DETAIL}"
+          ;;
+        *)
+          echo "Using OnlyOffice tarball; source marker is unrecognized."
+          ;;
+      esac
+    else
+      echo "Using OnlyOffice tarball; source marker was not found."
+    fi
 
     LOCAL_DIR=".circleci-tarball-input"
     mkdir -p "$LOCAL_DIR"
