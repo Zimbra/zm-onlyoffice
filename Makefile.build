@@ -38,7 +38,7 @@ zimbra-onlyoffice-pkg: stage-zimbra-onlyoffice-pkg
 		
 downloads:
 	mkdir -p downloads
-	if [ -n "$(ONLY_OFFICE_TARBALL)" ]; then \
+	@if [ -n "$(ONLY_OFFICE_TARBALL)" ]; then \
 		test -f "$(ONLY_OFFICE_TARBALL)" || { echo "ERROR: Tarball not found: $(ONLY_OFFICE_TARBALL)"; exit 1; }; \
 		test -f "$(ONLY_OFFICE_TARBALL).sha256" || { echo "ERROR: SHA-256 file not found: $(ONLY_OFFICE_TARBALL).sha256"; exit 1; }; \
 		tarball_dir="$$(dirname "$(ONLY_OFFICE_TARBALL)")"; \
