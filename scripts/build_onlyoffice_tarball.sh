@@ -453,8 +453,7 @@ print(quote(sys.argv[1], safe=""))
 PY
   )"
 
-  DEST_PATH="Zimbra/zm-onlyoffice/tarballs/branches/${BRANCH_KEY}/${VERSION}/${TARBALL_NAME}"
-
+  DEST_PATH="Zimbra/zm-onlyoffice/${BRANCH_KEY}/${VERSION}/${TARBALL_NAME}"
   echo "Uploading branch tarball to OCI: ${DEST_PATH}"
   curl --fail --silent --show-error --path-as-is \
     --upload-file "${OUT_DIR}/${TARBALL_NAME}" \
