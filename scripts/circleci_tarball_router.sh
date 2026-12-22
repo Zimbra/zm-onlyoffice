@@ -300,7 +300,7 @@ case "${1:-}" in
 
     LOCAL_TARBALL="$LOCAL_DIR/$(basename "$SOURCE_TARBALL")"
     echo "tarball-router: packaging: ${LOCAL_TARBALL}"
-    make --silent -f Makefile.build ONLY_OFFICE_TARBALL="$LOCAL_TARBALL"
+    make -f Makefile.build ONLY_OFFICE_TARBALL="$LOCAL_TARBALL"
     ;;
 
   *)
