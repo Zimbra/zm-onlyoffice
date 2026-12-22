@@ -1,11 +1,8 @@
 SHELL = bash
 
-SHA512 = sha512sum
-OS = $(shell cat /etc/os-release | grep '^NAME' | cut -d'=' -f2 | cut -d'"' -f2)
-
 -include release.env
 
-.PHONY: clean all downloads stage-zimbra-onlyoffice-pkg zimbra-onlyoffice-pkg
+.PHONY: all clean downloads stage-zimbra-onlyoffice-pkg zimbra-onlyoffice-pkg
 
 all: clean zimbra-onlyoffice-pkg
 
@@ -14,20 +11,19 @@ ONLY_OFFICE_URL = https://files.zimbra.com/downloads/onlyoffice/u14/zimbra-onlyo
 ONLY_OFFICE_TARBALL ?=
 
 stage-zimbra-onlyoffice-pkg: downloads
-	mkdir -p build/stage/zimbra-onlyoffice/opt/zimbra
-	cp -r downloads/onlyoffice build/stage/zimbra-onlyoffice/opt/zimbra/
-
-	cp -af bin/createdb.sql build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/bin/createdb.sql
-	cp -af bin/jq build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/bin/jq
-	cp -af bin/process_id.json build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/bin/process_id.json
-	cp -af bin/zmonlyofficeconfig build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/bin/zmonlyofficeconfig
-
-	chmod +x build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/bin/jq
-	rm -rf build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/.DS_Store
-	rm -rf build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/._.DS_Store
+	@mkdir -p build/stage/zimbra-onlyoffice/opt/zimbra
+	@cp -r downloads/onlyoffice build/stage/zimbra-onlyoffice/opt/zimbra/
+	@cp -af bin/createdb.sql build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/bin/createdb.sql
+	@cp -af bin/jq build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/bin/jq
+	@cp -af bin/process_id.json build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/bin/process_id.json
+	@cp -af bin/zmonlyofficeconfig build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/bin/zmonlyofficeconfig
+	@chmod +x build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/bin/jq
+	@rm -rf build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/.DS_Store
+	@rm -rf build/stage/zimbra-onlyoffice/opt/zimbra/onlyoffice/._.DS_Store
 
 zimbra-onlyoffice-pkg: stage-zimbra-onlyoffice-pkg
-	./pkg-build.pl \
+	@log_file="$$(mktemp)"; \
+	if ./pkg-build.pl \
 		--pkg-version=$(ONLY_OFFICE_VERSION).$(shell git log --format=%at -1) \
 		--pkg-release=1 \
 		--pkg-name=zimbra-onlyoffice \
@@ -35,25 +31,36 @@ zimbra-onlyoffice-pkg: stage-zimbra-onlyoffice-pkg
 		--pkg-summary="Zimbra onlyoffice package" \
 		--pkg-pre-install-script='scripts/preinst.sh' \
 		--pkg-post-install-script='scripts/postinst.sh' \
-		--pkg-installs='/opt/zimbra/onlyoffice/*'
+		--pkg-installs='/opt/zimbra/onlyoffice/*' \
+		>"$$log_file" 2>&1; then \
+		echo "Package build successful."; \
+		grep -E 'Wrote:|Successfully built|RPM build errors|DEB build' "$$log_file" | tail -n 5 || true; \
+	else \
+		status=$$?; \
+		echo "ERROR: Package build failed. Last log lines:" >&2; \
+		tail -n 50 "$$log_file" >&2; \
+		rm -f "$$log_file"; \
+		exit "$$status"; \
+	fi; \
+	rm -f "$$log_file"
 
 downloads:
-	mkdir -p downloads
-	if [ -n "$(ONLY_OFFICE_TARBALL)" ]; then \
+	@mkdir -p downloads
+	@if [ -n "$(ONLY_OFFICE_TARBALL)" ]; then \
 		test -f "$(ONLY_OFFICE_TARBALL)" || { echo "ERROR: Tarball not found: $(ONLY_OFFICE_TARBALL)"; exit 1; }; \
 		test -f "$(ONLY_OFFICE_TARBALL).sha256" || { echo "ERROR: SHA-256 file not found: $(ONLY_OFFICE_TARBALL).sha256"; exit 1; }; \
-		TARBALL_DIR="$$(dirname "$(ONLY_OFFICE_TARBALL)")"; \
-		TARBALL_FILE="$$(basename "$(ONLY_OFFICE_TARBALL)")"; \
-		echo "Verifying tarball: $(ONLY_OFFICE_TARBALL)"; \
-		(cd "$$TARBALL_DIR" && sha256sum -c "$$TARBALL_FILE.sha256"); \
+		tarball_dir="$$(dirname "$(ONLY_OFFICE_TARBALL)")"; \
+		tarball_file="$$(basename "$(ONLY_OFFICE_TARBALL)")"; \
+		echo "Verifying tarball checksum..."; \
+		(cd "$$tarball_dir" && sha256sum -c "$$tarball_file.sha256"); \
 		cp "$(ONLY_OFFICE_TARBALL)" downloads/zimbra-onlyoffice.tar.gz; \
 	else \
 		test -n "$(ONLYOFFICE_VERSION)" || { echo "ERROR: ONLYOFFICE_VERSION is missing from release.env."; exit 1; }; \
 		echo "Downloading OnlyOffice tarball: $(ONLY_OFFICE_URL)"; \
-		wget -O downloads/zimbra-onlyoffice.tar.gz "$(ONLY_OFFICE_URL)"; \
+		wget -q -O downloads/zimbra-onlyoffice.tar.gz "$(ONLY_OFFICE_URL)"; \
 	fi
-	cd downloads && tar -xf zimbra-onlyoffice.tar.gz
-	mv downloads/zimbra-onlyoffice downloads/onlyoffice
+	@tar -xf downloads/zimbra-onlyoffice.tar.gz -C downloads
+	@mv downloads/zimbra-onlyoffice downloads/onlyoffice
 
 clean:
-	rm -rf build downloads
+	@rm -rf build downloads
