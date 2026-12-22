@@ -624,6 +624,7 @@ jobs:
 
       - run:
           name: Zip packages and upload to OCI
+          no_output_timeout: 30m
           command: |
             set -euo pipefail
 
