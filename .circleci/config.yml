@@ -82,8 +82,7 @@ references:
             - zm-onlyoffice
             - zm-pkg-tool
             - zm-nexus
-            - zm-onlyoffice/build/dist_tarball
-
+            
   # Develop packaging: Ubuntu
   build_and_isolate_ubuntu: &build_and_isolate_ubuntu
     steps:
