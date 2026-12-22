@@ -6,7 +6,7 @@ cd "$ROOT"
 
 if [[ -f release.env ]]; then
   # shellcheck disable=SC1091
-  # new-commit..
+  # new-commit
   source release.env
 fi
 
