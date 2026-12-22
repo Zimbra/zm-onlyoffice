@@ -6,13 +6,16 @@ cd "$ROOT"
 
 if [[ -f release.env ]]; then
   # shellcheck disable=SC1091
-  # new-commit
   source release.env
 fi
 
 TARGET_OS="u14"
 ARCH="linux_64"
-OCI_ROOT_DIR="Zimbra/zm-onlyoffice/tarballs/branches"
+
+# OCI path:
+# Zimbra/zm-onlyoffice/<branch>/<version>/
+OCI_ROOT_DIR="Zimbra/zm-onlyoffice"
+
 CURL_RETRY=(--retry 3 --retry-delay 5)
 
 needs_new_tarball() {
@@ -63,6 +66,10 @@ tarball_name() {
   printf 'zimbra-onlyoffice-%s.tar.gz' "$1"
 }
 
+fingerprint_name() {
+  printf '%s.source_fingerprint' "$1"
+}
+
 oci_folder_url() {
   local version="$1"
   local branch_key
@@ -71,22 +78,28 @@ oci_folder_url() {
   : "${CIRCLE_BRANCH:?CIRCLE_BRANCH is required to find the branch tarball}"
 
   branch_key="$(encode_branch "$CIRCLE_BRANCH")"
-  printf '%s/%s/%s/%s' "${OCI_PAR_URL%/}" "$OCI_ROOT_DIR" "$branch_key" "$version"
+  printf '%s/%s/%s/%s' \
+    "${OCI_PAR_URL%/}" "$OCI_ROOT_DIR" "$branch_key" "$version"
 }
 
 http_download() {
   local code
+
   code="$(curl --silent "${CURL_RETRY[@]}" --location --path-as-is \
     --output "$2" --write-out '%{http_code}' "$1" 2>/dev/null || true)"
+
   printf '%s' "${code:-000}"
 }
 
 put_text() {
   local tmp rc=0
+
   tmp="$(mktemp)"
   printf '%s\n' "$2" > "$tmp"
+
   curl --fail --silent --show-error "${CURL_RETRY[@]}" --path-as-is \
     --upload-file "$tmp" "$1" || rc=$?
+
   rm -f "$tmp"
   return "$rc"
 }
@@ -96,10 +109,13 @@ source_fingerprint() {
   local entry meta path
 
   {
-    printf 'onlyoffice=%s target=%s arch=%s\n' "$version" "$TARGET_OS" "$ARCH"
+    printf 'onlyoffice=%s target=%s arch=%s\n' \
+      "$version" "$TARGET_OS" "$ARCH"
+
     while IFS= read -r -d '' entry; do
       meta="${entry%%$'\t'*}"
       path="${entry#*$'\t'}"
+
       if needs_new_tarball "$path"; then
         printf '%s\t%s\n' "$meta" "$path"
       fi
@@ -111,10 +127,12 @@ stored_fingerprint() {
   local base="$1" name="$2" tmp code value=""
 
   tmp="$(mktemp)"
-  code="$(http_download "${base}/${name}.srcfp" "$tmp")"
+  code="$(http_download "${base}/${name}.source_fingerprint" "$tmp")"
+
   if [[ "$code" == "200" ]]; then
     value="$(tr -d '[:space:]' < "$tmp")"
   fi
+
   rm -f "$tmp"
   printf '%s' "$value"
 }
@@ -148,13 +166,15 @@ reuse_oci_tarball() {
 
 compile_and_publish() {
   local version="$1" server_branch="$2" fingerprint="$3"
-  local base name
+  local base name fingerprint_object
 
   base="$(oci_folder_url "$version")"
   name="$(tarball_name "$version")"
+  fingerprint_object="$(fingerprint_name "$name")"
 
-  echo "tarball-router: invalidating-fingerprint: ${OCI_ROOT_DIR}/$(encode_branch "$CIRCLE_BRANCH")/${version}/${name}.srcfp"
-  if ! put_text "${base}/${name}.srcfp" "building"; then
+  echo "tarball-router: invalidating-fingerprint: ${OCI_ROOT_DIR}/$(encode_branch "$CIRCLE_BRANCH")/${version}/${fingerprint_object}"
+
+  if ! put_text "${base}/${fingerprint_object}" "building"; then
     echo "tarball-router: ERROR: cannot write to OCI, check OCI_PAR_URL" >&2
     exit 1
   fi
@@ -166,8 +186,13 @@ compile_and_publish() {
     "$version" "$TARGET_OS" "$ARCH" "$server_branch"
 
   if [[ "$server_branch" == "$CIRCLE_BRANCH" ]]; then
-    put_text "${base}/${name}.srcfp" "$fingerprint"
+    if ! put_text "${base}/${fingerprint_object}" "$fingerprint"; then
+      echo "tarball-router: ERROR: could not save source fingerprint to OCI" >&2
+      exit 1
+    fi
+
     echo "tarball-router: fingerprint-saved: ${fingerprint}"
+    echo "tarball-router: fingerprint-object=${fingerprint_object}"
   else
     echo "tarball-router: fingerprint-skipped: server branch differs from pipeline branch"
   fi
@@ -175,6 +200,7 @@ compile_and_publish() {
 
 resolve_version() {
   VERSION="${1:-${ONLYOFFICE_VERSION:-}}"
+
   if [[ -z "$VERSION" ]]; then
     echo "tarball-router: ERROR: OnlyOffice version is missing; set ONLYOFFICE_VERSION in release.env or provide an override." >&2
     exit 1
@@ -190,6 +216,7 @@ case "${1:-}" in
   prepare)
     MANUAL_COMPILE="${3:-false}"
     resolve_version "${4:-}"
+
     SERVER_BRANCH="${5:-}"
     SERVER_BRANCH="${SERVER_BRANCH:-${CIRCLE_BRANCH:-}}"
 
@@ -210,6 +237,7 @@ case "${1:-}" in
     STORED="$(stored_fingerprint "$BASE" "$NAME")"
 
     echo "tarball-router: branch=${CIRCLE_BRANCH} version=${VERSION}"
+    echo "tarball-router: oci-prefix=${OCI_ROOT_DIR}/${BRANCH_KEY}/${VERSION}/"
     echo "tarball-router: fingerprint-current=${FINGERPRINT}"
     echo "tarball-router: fingerprint-oci=${STORED:-none}"
 
@@ -231,6 +259,7 @@ case "${1:-}" in
 
   compile)
     resolve_version "${2:-}"
+
     SERVER_BRANCH="${3:-}"
     SERVER_BRANCH="${SERVER_BRANCH:-${CIRCLE_BRANCH:-}}"
 
