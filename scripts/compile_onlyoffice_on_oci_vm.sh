@@ -11,6 +11,7 @@ SSH_DIR="${TMPDIR:-/tmp}/onlyoffice-ssh-${BUILD_ID}"
 REMOTE_DIR="/tmp/onlyoffice-compile-${BUILD_ID}"
 MODULE_DIR="${TF_REPO_DIR}/oci_terraform/onlyoffice_compilation_vm"
 TF_REPO_BRANCH="${TF_REPO_BRANCH:-test}"
+
 VERSION="${1:?Usage: compile_onlyoffice_on_oci_vm.sh VERSION SERVER_BRANCH}"
 SERVER_BRANCH="${2:?Usage: compile_onlyoffice_on_oci_vm.sh VERSION SERVER_BRANCH}"
 
@@ -74,11 +75,31 @@ chmod 700 "$SSH_DIR"
 OCI_KEY_FILE="$SSH_DIR/oci_api_key.pem"
 SSH_KEY_FILE="$SSH_DIR/compile_vm_key"
 
-printf '%s\n' "$OCI_API_PRIVATE_KEY_PEM" > "$OCI_KEY_FILE"
+# Write PEM without exposing the value. Handles:
+# 1. Normal multiline PEM
+# 2. Literal "\n" line separators
+# 3. Backslashes used as separators between PEM lines
+python3 - "$OCI_KEY_FILE" <<'PY'
+import os
+import sys
+
+value = os.environ.get("OCI_API_PRIVATE_KEY_PEM", "")
+if not value:
+    raise SystemExit("ERROR: OCI_API_PRIVATE_KEY_PEM is empty.")
+
+# If CircleCI supplied a flattened value, convert its escaped separators
+# back to real newlines. PEM Base64 data does not contain backslashes.
+if "\n" not in value and "\\" in value:
+    value = value.replace("\\n", "\n").replace("\\", "\n")
+
+value = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+with open(sys.argv[1], "w", encoding="utf-8") as key_file:
+    key_file.write(value + "\n")
+PY
+
 printf '%s\n' "$OCI_SSH_PRIVATE_KEY" > "$SSH_KEY_FILE"
 chmod 600 "$OCI_KEY_FILE" "$SSH_KEY_FILE"
 
-# Diagnose the API PEM without printing any key material.
 echo "Checking OCI API private-key input (secret contents will not be printed)..."
 
 if [[ ! -s "$OCI_KEY_FILE" ]]; then
@@ -91,22 +112,17 @@ OCI_KEY_LINES="$(wc -l < "$OCI_KEY_FILE" | tr -d ' ')"
 echo "OCI API key file: ${OCI_KEY_BYTES} bytes, ${OCI_KEY_LINES} lines"
 
 if LC_ALL=C grep -q $'\r' "$OCI_KEY_FILE"; then
-  echo "ERROR: OCI API key contains Windows CR characters. Save/paste it with Unix line endings." >&2
+  echo "ERROR: OCI API key still contains carriage-return characters." >&2
   exit 1
 fi
 
 if grep -Fq '\n' "$OCI_KEY_FILE"; then
-  echo "ERROR: OCI API key contains literal backslash-n text, not real line breaks." >&2
-  exit 1
-fi
-
-if grep -Fq '\-----BEGIN' "$OCI_KEY_FILE" || grep -Fq '\-----END' "$OCI_KEY_FILE"; then
-  echo "ERROR: OCI API PEM marker has a leading backslash." >&2
+  echo "ERROR: OCI API key still contains literal backslash-n text." >&2
   exit 1
 fi
 
 if grep -Eq '^[[:space:]]*OCI_API_KEY[[:space:]]*$' "$OCI_KEY_FILE"; then
-  echo "ERROR: OCI API key contains the OCI_API_KEY label; keep only PEM contents." >&2
+  echo "ERROR: Remove the OCI_API_KEY label; the variable must contain only PEM key data." >&2
   exit 1
 fi
 
@@ -129,13 +145,12 @@ fi
 
 if ! openssl pkey -in "$OCI_KEY_FILE" -noout >/dev/null 2>&1; then
   echo "ERROR: PEM markers exist, but OpenSSL cannot parse this private key." >&2
-  echo "Check that the complete, unencrypted OCI API private PEM was pasted." >&2
+  echo "Check that the complete, unencrypted OCI API private PEM was entered." >&2
   exit 1
 fi
 
 echo "OCI API private-key PEM structure and OpenSSL parsing: OK"
 
-# Validate SSH key format separately.
 if [[ ! -s "$SSH_KEY_FILE" ]]; then
   echo "ERROR: OCI_SSH_PRIVATE_KEY is empty." >&2
   exit 1
@@ -143,7 +158,7 @@ fi
 
 if ! ssh-keygen -y -f "$SSH_KEY_FILE" >/dev/null 2>&1; then
   echo "ERROR: OCI_SSH_PRIVATE_KEY cannot be parsed by ssh-keygen." >&2
-  echo "Check that the full matching SSH private key was pasted." >&2
+  echo "Check that the full SSH private key was entered." >&2
   exit 1
 fi
 
