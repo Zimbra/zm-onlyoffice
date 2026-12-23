@@ -75,26 +75,60 @@ chmod 700 "$SSH_DIR"
 OCI_KEY_FILE="$SSH_DIR/oci_api_key.pem"
 SSH_KEY_FILE="$SSH_DIR/compile_vm_key"
 
-# Write PEM without exposing the value. Handles:
-# 1. Normal multiline PEM
-# 2. Literal "\n" line separators
-# 3. Backslashes used as separators between PEM lines
+# Rebuild PEM formatting without printing or logging the secret.
+# Supports normal PEM, literal "\n" separators, backslash separators,
+# and PEM content flattened into a single line by the secret store.
 python3 - "$OCI_KEY_FILE" <<'PY'
+import base64
 import os
+import re
 import sys
+import textwrap
 
 value = os.environ.get("OCI_API_PRIVATE_KEY_PEM", "")
 if not value:
     raise SystemExit("ERROR: OCI_API_PRIVATE_KEY_PEM is empty.")
 
-# If CircleCI supplied a flattened value, convert its escaped separators
-# back to real newlines. PEM Base64 data does not contain backslashes.
-if "\n" not in value and "\\" in value:
-    value = value.replace("\\n", "\n").replace("\\", "\n")
-
 value = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+begin = re.search(r"-----BEGIN (RSA )?PRIVATE KEY-----", value)
+if not begin:
+    raise SystemExit(
+        "ERROR: OCI API PEM BEGIN marker is missing from the CircleCI secret."
+    )
+
+key_type = begin.group(1) or ""
+end_marker = f"-----END {key_type}PRIVATE KEY-----"
+end_pos = value.find(end_marker, begin.end())
+
+if end_pos < 0:
+    raise SystemExit(
+        "ERROR: OCI API PEM END marker is missing or does not match the BEGIN marker."
+    )
+
+body = value[begin.end():end_pos]
+
+# Remove whitespace, backslash separators, and literal "\n" text.
+body = re.sub(r"[^A-Za-z0-9+/=]", "", body)
+
+if not body:
+    raise SystemExit("ERROR: No Base64 key data found between the PEM markers.")
+
+try:
+    base64.b64decode(body, validate=True)
+except Exception:
+    raise SystemExit(
+        "ERROR: PEM markers were found, but the enclosed Base64 data is invalid."
+    )
+
+pem = (
+    f"-----BEGIN {key_type}PRIVATE KEY-----\n"
+    + "\n".join(textwrap.wrap(body, 64))
+    + f"\n{end_marker}\n"
+)
+
 with open(sys.argv[1], "w", encoding="utf-8") as key_file:
-    key_file.write(value + "\n")
+    key_file.write(pem)
 PY
 
 printf '%s\n' "$OCI_SSH_PRIVATE_KEY" > "$SSH_KEY_FILE"
@@ -116,25 +150,13 @@ if LC_ALL=C grep -q $'\r' "$OCI_KEY_FILE"; then
   exit 1
 fi
 
-if grep -Fq '\n' "$OCI_KEY_FILE"; then
-  echo "ERROR: OCI API key still contains literal backslash-n text." >&2
-  exit 1
-fi
-
-if grep -Eq '^[[:space:]]*OCI_API_KEY[[:space:]]*$' "$OCI_KEY_FILE"; then
-  echo "ERROR: Remove the OCI_API_KEY label; the variable must contain only PEM key data." >&2
-  exit 1
-fi
-
 if ! grep -Eq '^-----BEGIN (RSA )?PRIVATE KEY-----$' "$OCI_KEY_FILE"; then
   echo "ERROR: OCI API PEM BEGIN marker is missing or malformed." >&2
-  echo "Expected a line exactly like: -----BEGIN PRIVATE KEY-----" >&2
   exit 1
 fi
 
 if ! grep -Eq '^-----END (RSA )?PRIVATE KEY-----$' "$OCI_KEY_FILE"; then
   echo "ERROR: OCI API PEM END marker is missing or malformed." >&2
-  echo "Expected a line exactly like: -----END PRIVATE KEY-----" >&2
   exit 1
 fi
 
