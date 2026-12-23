@@ -37,6 +37,7 @@ needs_new_tarball() {
     Makefile.build|pkg-build.pl|\
     scripts/preinst.sh|scripts/postinst.sh|\
     scripts/circleci_tarball_router.sh|\
+    scripts/compile_onlyoffice_on_oci_vm.sh|\
     scripts/build_onlyoffice_tarball.sh|\
     bin/zmonlyofficeconfig|\
     bin/createdb.sql|bin/jq|bin/process_id.json|\
@@ -182,8 +183,25 @@ compile_and_publish() {
   rm -rf build/dist_tarball
 
   echo "tarball-router: compiling: version=${version} server_branch=${server_branch}"
-  bash scripts/build_onlyoffice_tarball.sh \
-    "$version" "$TARGET_OS" "$ARCH" "$server_branch"
+  bash scripts/compile_onlyoffice_on_oci_vm.sh "$version" "$server_branch"
+
+  # The OCI VM has no PAR credentials. Publish the returned build output from
+  # CircleCI into the branch/version location used by the reuse route.
+  test -s "build/dist_tarball/${name}" || {
+    echo "tarball-router: ERROR: compiled tarball was not returned from OCI VM" >&2
+    exit 1
+  }
+  test -s "build/dist_tarball/${name}.sha256" || {
+    echo "tarball-router: ERROR: compiled tarball checksum was not returned from OCI VM" >&2
+    exit 1
+  }
+
+  echo "tarball-router: uploading-compiled-tarball=${OCI_ROOT_DIR}/$(encode_branch "$CIRCLE_BRANCH")/${version}/${name}"
+  curl --fail --silent --show-error "${CURL_RETRY[@]}" --path-as-is \
+    --upload-file "build/dist_tarball/${name}" "${base}/${name}"
+  curl --fail --silent --show-error "${CURL_RETRY[@]}" --path-as-is \
+    --upload-file "build/dist_tarball/${name}.sha256" "${base}/${name}.sha256"
+  echo "tarball-router: compiled-tarball-upload-completed"
 
   if [[ "$server_branch" == "$CIRCLE_BRANCH" ]]; then
     if ! put_text "${base}/${fingerprint_object}" "$fingerprint"; then
