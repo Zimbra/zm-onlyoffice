@@ -16,13 +16,16 @@ SERVER_BRANCH="${2:?Usage: compile_onlyoffice_on_oci_vm.sh VERSION SERVER_BRANCH
 
 cleanup() {
   local status=$?
+  trap - EXIT INT TERM
 
-  if [[ -d "$MODULE_DIR" ]]; then
+  if [[ -d "$MODULE_DIR" ]] && command -v terraform >/dev/null 2>&1; then
     echo "Destroying temporary OCI compilation VM..."
-    terraform -chdir="$MODULE_DIR" destroy -input=false -auto-approve || {
-      echo "ERROR: Terraform destroy failed. Check OCI for a VM that may still be running." >&2
-      status=1
-    }
+    terraform -chdir="$MODULE_DIR" destroy \
+      -input=false \
+      -auto-approve || {
+        echo "ERROR: Terraform destroy failed. Check OCI for a VM that may still be running." >&2
+        status=1
+      }
   fi
 
   rm -rf "$TF_REPO_DIR" "$SSH_DIR"
@@ -75,17 +78,76 @@ printf '%s\n' "$OCI_API_PRIVATE_KEY_PEM" > "$OCI_KEY_FILE"
 printf '%s\n' "$OCI_SSH_PRIVATE_KEY" > "$SSH_KEY_FILE"
 chmod 600 "$OCI_KEY_FILE" "$SSH_KEY_FILE"
 
-if ! grep -q '^-----BEGIN .*PRIVATE KEY-----$' "$OCI_KEY_FILE" \
-  || ! grep -q '^-----END .*PRIVATE KEY-----$' "$OCI_KEY_FILE"; then
-  echo "ERROR: OCI_API_PRIVATE_KEY_PEM does not look like a complete PEM private key." >&2
+# Diagnose the API PEM without printing any key material.
+echo "Checking OCI API private-key input (secret contents will not be printed)..."
+
+if [[ ! -s "$OCI_KEY_FILE" ]]; then
+  echo "ERROR: OCI API key file is empty." >&2
   exit 1
 fi
 
-if ! grep -q '^-----BEGIN .*PRIVATE KEY-----$' "$SSH_KEY_FILE" \
-  || ! grep -q '^-----END .*PRIVATE KEY-----$' "$SSH_KEY_FILE"; then
-  echo "ERROR: OCI_SSH_PRIVATE_KEY does not look like a complete PEM private key." >&2
+OCI_KEY_BYTES="$(wc -c < "$OCI_KEY_FILE" | tr -d ' ')"
+OCI_KEY_LINES="$(wc -l < "$OCI_KEY_FILE" | tr -d ' ')"
+echo "OCI API key file: ${OCI_KEY_BYTES} bytes, ${OCI_KEY_LINES} lines"
+
+if LC_ALL=C grep -q $'\r' "$OCI_KEY_FILE"; then
+  echo "ERROR: OCI API key contains Windows CR characters. Save/paste it with Unix line endings." >&2
   exit 1
 fi
+
+if grep -Fq '\n' "$OCI_KEY_FILE"; then
+  echo "ERROR: OCI API key contains literal backslash-n text, not real line breaks." >&2
+  exit 1
+fi
+
+if grep -Fq '\-----BEGIN' "$OCI_KEY_FILE" || grep -Fq '\-----END' "$OCI_KEY_FILE"; then
+  echo "ERROR: OCI API PEM marker has a leading backslash." >&2
+  exit 1
+fi
+
+if grep -Eq '^[[:space:]]*OCI_API_KEY[[:space:]]*$' "$OCI_KEY_FILE"; then
+  echo "ERROR: OCI API key contains the OCI_API_KEY label; keep only PEM contents." >&2
+  exit 1
+fi
+
+if ! grep -Eq '^-----BEGIN (RSA )?PRIVATE KEY-----$' "$OCI_KEY_FILE"; then
+  echo "ERROR: OCI API PEM BEGIN marker is missing or malformed." >&2
+  echo "Expected a line exactly like: -----BEGIN PRIVATE KEY-----" >&2
+  exit 1
+fi
+
+if ! grep -Eq '^-----END (RSA )?PRIVATE KEY-----$' "$OCI_KEY_FILE"; then
+  echo "ERROR: OCI API PEM END marker is missing or malformed." >&2
+  echo "Expected a line exactly like: -----END PRIVATE KEY-----" >&2
+  exit 1
+fi
+
+if ! command -v openssl >/dev/null 2>&1; then
+  echo "ERROR: OpenSSL is unavailable; cannot validate the OCI key file." >&2
+  exit 1
+fi
+
+if ! openssl pkey -in "$OCI_KEY_FILE" -noout >/dev/null 2>&1; then
+  echo "ERROR: PEM markers exist, but OpenSSL cannot parse this private key." >&2
+  echo "Check that the complete, unencrypted OCI API private PEM was pasted." >&2
+  exit 1
+fi
+
+echo "OCI API private-key PEM structure and OpenSSL parsing: OK"
+
+# Validate SSH key format separately.
+if [[ ! -s "$SSH_KEY_FILE" ]]; then
+  echo "ERROR: OCI_SSH_PRIVATE_KEY is empty." >&2
+  exit 1
+fi
+
+if ! ssh-keygen -y -f "$SSH_KEY_FILE" >/dev/null 2>&1; then
+  echo "ERROR: OCI_SSH_PRIVATE_KEY cannot be parsed by ssh-keygen." >&2
+  echo "Check that the full matching SSH private key was pasted." >&2
+  exit 1
+fi
+
+echo "SSH private-key parsing: OK"
 
 export TF_VAR_private_key_path="$OCI_KEY_FILE"
 
