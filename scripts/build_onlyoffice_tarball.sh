@@ -270,6 +270,40 @@ path.write_text(text.replace(old, new, 1))
 print(f"Patched temporary build_tools Dockerfile: {path}")
 PY
 
+# Seed pkg-fetch's Node 14.20.0 Linux x64 base binary in the cache location
+# used by pkg 5.8.1. This avoids the source-build fallback that failed in the
+# previous run inside pkg-fetch's progress logger.
+python3 - "$BUILD_TOOLS_DIR/Dockerfile" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+needle = "WORKDIR /build_tools"
+replacement = '''ENV PKG_CACHE_PATH=/root/.pkg-cache
+RUN set -eux; \\
+    pkg_fetch_version=3.4; \\
+    node_version=14.20.0; \\
+    node_sha256=f3149f4772c6bc41180017d325e27b1465213acd684164e26fbc64e1f2f97dcf; \\
+    cache_dir="${PKG_CACHE_PATH}/v${pkg_fetch_version}"; \\
+    cache_file="${cache_dir}/fetched-v${node_version}-linux-x64"; \\
+    mkdir -p "$cache_dir"; \\
+    curl -fsSL --retry 3 \\
+      "https://github.com/vercel/pkg-fetch/releases/download/v${pkg_fetch_version}/node-v${node_version}-linux-x64" \\
+      -o "$cache_file"; \\
+    echo "${node_sha256}  ${cache_file}" | sha256sum -c -; \\
+    chmod 0755 "$cache_file"; \\
+    echo "Seeded pkg-fetch Node ${node_version} Linux x64 binary cache"
+
+WORKDIR /build_tools'''
+
+if text.count(needle) != 1:
+    raise SystemExit(f"ERROR: Expected one WORKDIR line in {path}; stopped.")
+
+path.write_text(text.replace(needle, replacement, 1))
+print(f"Seeded pkg-fetch Node 14 base binary in temporary Dockerfile: {path}")
+PY
+
 echo "Building the OnlyOffice builder image..."
 docker build --pull -t "$IMAGE_NAME" "$BUILD_TOOLS_DIR"
 
