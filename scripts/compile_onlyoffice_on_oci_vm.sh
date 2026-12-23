@@ -325,11 +325,15 @@ tar -czf "$SSH_DIR/zm-onlyoffice.tar.gz" \
    && git add -A"
 
 echo "Running OnlyOffice compilation on OCI VM..."
+printf -v REMOTE_OCI_PAR_URL '%q' "$OCI_PAR_URL"
+printf -v REMOTE_CIRCLE_BRANCH '%q' "${CIRCLE_BRANCH:?CIRCLE_BRANCH is required for OCI tarball upload}"
 "${SSH[@]}" "ubuntu@${VM_IP}" \
   "cd '${REMOTE_DIR}' \
-   && CIRCLE_BUILD_NUM='${BUILD_ID}' \
-   bash scripts/build_onlyoffice_tarball.sh \
-   '${VERSION}' u14 linux_64 '${SERVER_BRANCH}'"
+   && OCI_PAR_URL=${REMOTE_OCI_PAR_URL} \
+      CIRCLE_BRANCH=${REMOTE_CIRCLE_BRANCH} \
+      CIRCLE_BUILD_NUM='${BUILD_ID}' \
+      bash scripts/build_onlyoffice_tarball.sh \
+        '${VERSION}' u14 linux_64 '${SERVER_BRANCH}'"
 
 mkdir -p "$REPO_DIR/build/dist_tarball"
 
