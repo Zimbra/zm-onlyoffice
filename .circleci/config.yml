@@ -415,13 +415,27 @@ jobs:
         auth:
           username: $DOCKER_USER
           password: $DOCKER_PASS
-    resource_class: large
-
+    resource_class: small
+    
     steps:
       - attach_workspace:
           at: ..
 
-      - setup_remote_docker
+      - run:
+          name: Build OnlyOffice Tarball on OCI VM
+          no_output_timeout: 10h
+          command: |
+            bash scripts/circleci_tarball_router.sh compile \
+              "${ONLYOFFICE_VERSION_OVERRIDE}" \
+              "<< pipeline.parameters.server_branch >>"
+
+      - store_artifacts:
+          path: build/dist_tarball
+
+      - persist_to_workspace:
+          root: ..
+          paths:
+            - zm-onlyoffice/build/dist_tarball
 
       - run:
           name: Install Docker CLI
@@ -692,6 +706,7 @@ workflows:
           context:
             - docker-dev-registry
             - oracle
+            - onlyoffice-compile-oci
 
       - build_u20_compiled_tarball:
           requires:
