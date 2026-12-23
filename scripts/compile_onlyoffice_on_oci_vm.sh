@@ -23,7 +23,8 @@ cleanup() {
     echo "Destroying temporary OCI compilation VM..."
     terraform -chdir="$MODULE_DIR" destroy \
       -input=false \
-      -auto-approve || {
+      -auto-approve \
+      -var="build_id=${BUILD_ID}" || {
         echo "ERROR: Terraform destroy failed. Check OCI for a VM that may still be running." >&2
         status=1
       }
