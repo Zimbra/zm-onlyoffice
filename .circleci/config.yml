@@ -705,6 +705,7 @@ workflows:
             - checkout
           context:
             - docker-dev-registry
+            - nexus-dev-artifactory
             - oracle
             - onlyoffice-compile-oci
 
@@ -723,6 +724,7 @@ workflows:
             - docker-dev-registry
             - nexus-dev-artifactory
             - oracle
+            - onlyoffice-compile-oci
 
       - build_u24:
           requires: [checkout]
