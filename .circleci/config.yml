@@ -1,6 +1,6 @@
 version: 2.1
 
-############################################################################
+###########################################################################
 parameters:
   compile_tarball:
     type: boolean
@@ -17,7 +17,7 @@ parameters:
     default: ""
     description: "Optional Zimbra zm-onlyoffice server branch; empty uses the pipeline branch"
 
-############################################################################
+###########################################################################
 references:
   when_develop_workflow: &when_develop_workflow
     and:
