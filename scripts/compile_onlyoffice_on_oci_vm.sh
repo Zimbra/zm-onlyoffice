@@ -75,9 +75,8 @@ chmod 700 "$SSH_DIR"
 OCI_KEY_FILE="$SSH_DIR/oci_api_key.pem"
 SSH_KEY_FILE="$SSH_DIR/compile_vm_key"
 
-# Rebuild PEM formatting without printing or logging the secret.
-# Supports normal PEM, literal "\n" separators, backslash separators,
-# and PEM content flattened into a single line by the secret store.
+# Normalize the OCI API private key without printing its contents.
+# Supports regular multiline PEM or a flattened secret value.
 python3 - "$OCI_KEY_FILE" <<'PY'
 import base64
 import os
@@ -103,12 +102,10 @@ end_pos = value.find(end_marker, begin.end())
 
 if end_pos < 0:
     raise SystemExit(
-        "ERROR: OCI API PEM END marker is missing or does not match the BEGIN marker."
+        "ERROR: OCI API PEM END marker is missing or does not match."
     )
 
 body = value[begin.end():end_pos]
-
-# Remove whitespace, backslash separators, and literal "\n" text.
 body = re.sub(r"[^A-Za-z0-9+/=]", "", body)
 
 if not body:
@@ -118,7 +115,7 @@ try:
     base64.b64decode(body, validate=True)
 except Exception:
     raise SystemExit(
-        "ERROR: PEM markers were found, but the enclosed Base64 data is invalid."
+        "ERROR: OCI API private-key Base64 data is invalid."
     )
 
 pem = (
@@ -131,7 +128,61 @@ with open(sys.argv[1], "w", encoding="utf-8") as key_file:
     key_file.write(pem)
 PY
 
-printf '%s\n' "$OCI_SSH_PRIVATE_KEY" > "$SSH_KEY_FILE"
+# Normalize the SSH private key without printing its contents.
+# Supports OpenSSH, RSA, and EC private-key formats.
+python3 - "$SSH_KEY_FILE" <<'PY'
+import base64
+import os
+import re
+import sys
+import textwrap
+
+value = os.environ.get("OCI_SSH_PRIVATE_KEY", "")
+if not value:
+    raise SystemExit("ERROR: OCI_SSH_PRIVATE_KEY is empty.")
+
+value = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+begin = re.search(
+    r"-----BEGIN (OPENSSH |RSA |EC )?PRIVATE KEY-----",
+    value
+)
+if not begin:
+    raise SystemExit(
+        "ERROR: SSH private-key BEGIN marker is missing. "
+        "Use the private key, not the .pub file."
+    )
+
+key_type = begin.group(1) or ""
+end_marker = f"-----END {key_type}PRIVATE KEY-----"
+end_pos = value.find(end_marker, begin.end())
+
+if end_pos < 0:
+    raise SystemExit(
+        "ERROR: SSH private-key END marker is missing or does not match."
+    )
+
+body = value[begin.end():end_pos]
+body = re.sub(r"[^A-Za-z0-9+/=]", "", body)
+
+if not body:
+    raise SystemExit("ERROR: No key data found between SSH key markers.")
+
+try:
+    base64.b64decode(body, validate=True)
+except Exception:
+    raise SystemExit("ERROR: SSH private-key data is not valid Base64.")
+
+key = (
+    f"-----BEGIN {key_type}PRIVATE KEY-----\n"
+    + "\n".join(textwrap.wrap(body, 64))
+    + f"\n{end_marker}\n"
+)
+
+with open(sys.argv[1], "w", encoding="utf-8") as key_file:
+    key_file.write(key)
+PY
+
 chmod 600 "$OCI_KEY_FILE" "$SSH_KEY_FILE"
 
 echo "Checking OCI API private-key input (secret contents will not be printed)..."
@@ -173,14 +224,21 @@ fi
 
 echo "OCI API private-key PEM structure and OpenSSL parsing: OK"
 
+echo "Checking SSH private-key input (secret contents will not be printed)..."
+
 if [[ ! -s "$SSH_KEY_FILE" ]]; then
   echo "ERROR: OCI_SSH_PRIVATE_KEY is empty." >&2
   exit 1
 fi
 
+if ! command -v ssh-keygen >/dev/null 2>&1; then
+  echo "ERROR: ssh-keygen is unavailable; cannot validate the SSH private key." >&2
+  exit 1
+fi
+
 if ! ssh-keygen -y -f "$SSH_KEY_FILE" >/dev/null 2>&1; then
   echo "ERROR: OCI_SSH_PRIVATE_KEY cannot be parsed by ssh-keygen." >&2
-  echo "Check that the full SSH private key was entered." >&2
+  echo "Check that the full SSH private key was entered, not its .pub file." >&2
   exit 1
 fi
 
