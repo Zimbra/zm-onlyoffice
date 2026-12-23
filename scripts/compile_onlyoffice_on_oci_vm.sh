@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Provision a temporary OCI VM with the zm-terraform-poc module, stream the
+# OnlyOffice build over SSH, retrieve its tarball, and destroy the VM.
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TF_REPO_DIR="${TMPDIR:-/tmp}/zm-terraform-poc-${CIRCLE_BUILD_NUM:-$$}"
+SSH_DIR="${TMPDIR:-/tmp}/onlyoffice-ssh-${CIRCLE_BUILD_NUM:-$$}"
+REMOTE_DIR="/tmp/onlyoffice-compile-${CIRCLE_BUILD_NUM:-$$}"
+MODULE_DIR="${TF_REPO_DIR}/oci_terraform/onlyoffice_compilation_vm"
+TF_REPO_BRANCH="${TF_REPO_BRANCH:-test}"
+VERSION="${1:?Usage: compile_onlyoffice_on_oci_vm.sh VERSION SERVER_BRANCH}"
+SERVER_BRANCH="${2:?Usage: compile_onlyoffice_on_oci_vm.sh VERSION SERVER_BRANCH}"
+
+cleanup() {
+  local status=$?
+  if [[ -d "$MODULE_DIR" ]]; then
+    echo "Destroying temporary OCI compilation VM..."
+    terraform -chdir="$MODULE_DIR" destroy -auto-approve || {
+      echo "ERROR: Terraform destroy failed. VM may still be running; check CircleCI logs and OCI." >&2
+      status=1
+    }
+  fi
+  rm -rf "$TF_REPO_DIR" "$SSH_DIR"
+  exit "$status"
+}
+trap cleanup EXIT INT TERM
+
+: "${GITHUB_ACCESS_TOKEN:?GITHUB_ACCESS_TOKEN is required to clone zm-terraform-poc}"
+: "${OCI_API_PRIVATE_KEY_PEM:?OCI_API_PRIVATE_KEY_PEM is required}"
+: "${OCI_SSH_PRIVATE_KEY:?OCI_SSH_PRIVATE_KEY is required}"
+: "${TF_VAR_compartment_ocid:?TF_VAR_compartment_ocid is required}"
+: "${TF_VAR_subnet_id:?TF_VAR_subnet_id is required}"
+: "${TF_VAR_source_id:?TF_VAR_source_id is required}"
+: "${TF_VAR_ssh_public_keys:?TF_VAR_ssh_public_keys is required}"
+: "${TF_VAR_tenancy_ocid:?TF_VAR_tenancy_ocid is required}"
+: "${TF_VAR_user_ocid:?TF_VAR_user_ocid is required}"
+: "${TF_VAR_fingerprint:?TF_VAR_fingerprint is required}"
+: "${TF_VAR_region:?TF_VAR_region is required}"
+: "${OCI_PAR_URL:?OCI_PAR_URL is required for tarball publication}"
+
+if ! command -v terraform >/dev/null 2>&1; then
+  echo "Installing Terraform CLI in the temporary CircleCI job..."
+  if ! command -v curl >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+    sudo apt-get update
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y curl unzip
+  fi
+  TERRAFORM_VERSION="1.9.8"
+  TERRAFORM_TMP="${TMPDIR:-/tmp}/terraform-${TERRAFORM_VERSION}-$$"
+  mkdir -p "$TERRAFORM_TMP"
+  curl -fsSL "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip" \
+    -o "$TERRAFORM_TMP/terraform.zip"
+  unzip -q "$TERRAFORM_TMP/terraform.zip" -d "$TERRAFORM_TMP"
+  sudo install -m 0755 "$TERRAFORM_TMP/terraform" /usr/local/bin/terraform
+  rm -rf "$TERRAFORM_TMP"
+fi
+
+mkdir -p "$SSH_DIR"
+chmod 700 "$SSH_DIR"
+printf '%s\n' "$OCI_API_PRIVATE_KEY_PEM" > "$SSH_DIR/oci_api_key.pem"
+printf '%s\n' "$OCI_SSH_PRIVATE_KEY" > "$SSH_DIR/compile_vm_key"
+chmod 600 "$SSH_DIR/oci_api_key.pem" "$SSH_DIR/compile_vm_key"
+export TF_VAR_private_key_path="$SSH_DIR/oci_api_key.pem"
+
+echo "Checking out Terraform VM module (branch: ${TF_REPO_BRANCH})..."
+git clone --depth 1 --branch "$TF_REPO_BRANCH" \
+  "https://${GITHUB_ACCESS_TOKEN}:@github.com/Zimbra/zm-terraform-poc.git" \
+  "$TF_REPO_DIR"
+test -d "$MODULE_DIR" || {
+  echo "ERROR: Terraform module not found at ${MODULE_DIR}." >&2
+  exit 1
+}
+
+echo "Provisioning temporary OCI compilation VM..."
+terraform -chdir="$MODULE_DIR" init -input=false
+terraform -chdir="$MODULE_DIR" apply -input=false -auto-approve \
+  -var="build_id=${CIRCLE_BUILD_NUM:-local}"
+
+VM_IP="$(terraform -chdir="$MODULE_DIR" output -raw public_ip)"
+if [[ -z "$VM_IP" ]]; then
+  echo "ERROR: Terraform did not return public_ip." >&2
+  exit 1
+fi
+
+SSH=(ssh -i "$SSH_DIR/compile_vm_key" -o IdentitiesOnly=yes \
+  -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 \
+  -o ServerAliveInterval=60 -o ServerAliveCountMax=20)
+SCP=(scp -i "$SSH_DIR/compile_vm_key" -o IdentitiesOnly=yes \
+  -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 \
+  -o ServerAliveInterval=60 -o ServerAliveCountMax=20)
+
+echo "Waiting for cloud-init and Docker on the compilation VM..."
+ready=false
+for attempt in $(seq 1 60); do
+  if "${SSH[@]}" "ubuntu@${VM_IP}" 'cloud-init status --wait >/dev/null 2>&1 && docker info >/dev/null 2>&1'; then
+    ready=true
+    break
+  fi
+  echo "VM setup is still running (${attempt}/60)."
+  sleep 20
+done
+if [[ "$ready" != true ]]; then
+  echo "ERROR: VM did not become ready within 20 minutes." >&2
+  exit 1
+fi
+
+echo "Preparing build source on the OCI VM..."
+tar -czf "$SSH_DIR/zm-onlyoffice.tar.gz" \
+  --exclude='./build' --exclude='./node_modules' --exclude='./.circleci-tarball-input' \
+  -C "$REPO_DIR" .
+"${SSH[@]}" "ubuntu@${VM_IP}" "mkdir -p '${REMOTE_DIR}'"
+"${SCP[@]}" "$SSH_DIR/zm-onlyoffice.tar.gz" "ubuntu@${VM_IP}:${REMOTE_DIR}/source.tar.gz"
+"${SSH[@]}" "ubuntu@${VM_IP}" "tar -xzf '${REMOTE_DIR}/source.tar.gz' -C '${REMOTE_DIR}' && cd '${REMOTE_DIR}' && git init -q && git add -A"
+
+echo "Running OnlyOffice compilation on OCI VM; build output streams into this CircleCI step."
+# Keep the object storage PAR out of the VM build environment. The router
+# publishes the returned tarball to its branch/version object after retrieval.
+"${SSH[@]}" "ubuntu@${VM_IP}" \
+  "cd '${REMOTE_DIR}' && CIRCLE_BUILD_NUM='${CIRCLE_BUILD_NUM:-local}' bash scripts/build_onlyoffice_tarball.sh '${VERSION}' u14 linux_64 '${SERVER_BRANCH}'"
+
+mkdir -p "$REPO_DIR/build/dist_tarball"
+"${SCP[@]}" "ubuntu@${VM_IP}:${REMOTE_DIR}/build/dist_tarball/zimbra-onlyoffice-${VERSION}.tar.gz" \
+  "$REPO_DIR/build/dist_tarball/"
+"${SCP[@]}" "ubuntu@${VM_IP}:${REMOTE_DIR}/build/dist_tarball/zimbra-onlyoffice-${VERSION}.tar.gz.sha256" \
+  "$REPO_DIR/build/dist_tarball/"
+echo "OCI compilation completed; tarball and checksum are back in the CircleCI workspace."
