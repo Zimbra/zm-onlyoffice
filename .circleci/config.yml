@@ -771,6 +771,7 @@ workflows:
             - docker-dev-registry
             - nexus-dev-artifactory
             - oracle
+            - onlyoffice-compile-oci
 
       - build_u24_non_develop:
           requires: [checkout]
