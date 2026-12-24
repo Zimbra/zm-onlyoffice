@@ -44,7 +44,7 @@ jobs:
           name: Select and prepare OnlyOffice tarball
           no_output_timeout: 10h
           command: |
-            bash build-orchestration/circleci_tarball_router.sh prepare \
+            bash .circleci/build-orchestration/circleci_tarball_router.sh prepare \
               "<< pipeline.git.base_revision >>" \
               "<< pipeline.parameters.compile_tarball >>" \
               "<< pipeline.parameters.override_version_tag >>" \
@@ -86,7 +86,7 @@ jobs:
           name: Build OnlyOffice tarball on OCI VM
           no_output_timeout: 10h
           command: |
-            bash build-orchestration/circleci_tarball_router.sh compile \
+            bash .circleci/build-orchestration/circleci_tarball_router.sh compile \
               "${ONLYOFFICE_VERSION_OVERRIDE}" \
               "<< pipeline.parameters.server_branch >>"
 
@@ -139,7 +139,7 @@ jobs:
               grep pkg-release Makefile.build
             fi
 
-            bash build-orchestration/circleci_tarball_router.sh package
+            bash .circleci/build-orchestration/circleci_tarball_router.sh package
 
       - run:
           name: Isolate and verify package
