@@ -189,7 +189,7 @@ printf -v REMOTE_CIRCLE_BRANCH '%q' "$CIRCLE_BRANCH"
   && OCI_PAR_URL=${REMOTE_OCI_PAR_URL} \
      CIRCLE_BRANCH=${REMOTE_CIRCLE_BRANCH} \
      CIRCLE_BUILD_NUM='${BUILD_ID}' \
-     bash build-orchestration/build_onlyoffice_tarball.sh '${VERSION}' u14 linux_64 '${SERVER_BRANCH}'"
+     bash .circleci/build-orchestration/build_onlyoffice_tarball.sh '${VERSION}' u14 linux_64 '${SERVER_BRANCH}'"
 
 mkdir -p "${REPO_DIR}/build/dist_tarball"
 for file in "zimbra-onlyoffice-${VERSION}.tar.gz" "zimbra-onlyoffice-${VERSION}.tar.gz.sha256"; do
