@@ -1,11 +1,10 @@
 version: 2.1
 
-###################################################################
 parameters:
   compile_tarball:
     type: boolean
     default: false
-    description: "Trigger on-demand 6-8 hour OnlyOffice source compilation. Default is false."
+    description: "Trigger on-demand OnlyOffice tarball compilation, Default is false."
 
   override_version_tag:
     type: string
@@ -15,24 +14,29 @@ parameters:
   server_branch:
     type: string
     default: ""
-    description: "Optional Zimbra zm-onlyoffice server branch; empty uses the pipeline branch"
+    description: "Optional Zimbra/zm-onlyoffice server branch; empty uses the pipeline branch"
 
-##########################################################################
-references:
-  when_develop_workflow: &when_develop_workflow
-    and:
-      - not: << pipeline.parameters.compile_tarball >>
-      - or:
-          - equal: [ << pipeline.git.branch >>, "develop" ]
+executors:
+  base:
+    parameters:
+      os:
+        type: string
+      size:
+        type: string
+        default: small
+    docker:
+      - image: $DOCKER_REGISTRY/zm-base-os:devcore-<< parameters.os >>
+        auth:
+          username: $DOCKER_USER
+          password: $DOCKER_PASS
+    resource_class: << parameters.size >>
 
-  when_non_develop_workflow: &when_non_develop_workflow
-    and:
-      - not: << pipeline.parameters.compile_tarball >>
-      - not:
-          or:
-            - equal: [ << pipeline.git.branch >>, "develop" ]
-
-  checkout_job_steps: &checkout_job_steps
+jobs:
+  checkout:
+    working_directory: ~/zm-onlyoffice
+    executor:
+      name: base
+      os: ubuntu-22.04
     steps:
       - checkout
 
@@ -47,21 +51,17 @@ references:
               "<< pipeline.parameters.server_branch >>"
 
       - run:
-          name: Checkout Packaging Dependencies
+          name: Checkout packaging dependencies
           command: |
             set -euo pipefail
+            : "${GITHUB_ACCESS_TOKEN:?GITHUB_ACCESS_TOKEN is not set}"
 
             git clone -b develop --single-branch \
               https://github.com/Zimbra/zm-pkg-tool.git ~/zm-pkg-tool
-
-            : "${GITHUB_ACCESS_TOKEN:?GITHUB_ACCESS_TOKEN is not set}"
-
             git clone -b master --single-branch \
-              "https://${GITHUB_ACCESS_TOKEN}:@github.com/Zimbra/zm-nexus.git" \
-              ~/zm-nexus
+              "https://${GITHUB_ACCESS_TOKEN}:@github.com/Zimbra/zm-nexus.git" ~/zm-nexus
 
             chmod +x ~/zm-pkg-tool/pkg-build.pl
-
             echo "BUILD_NO=$CIRCLE_BUILD_NUM" > config.build
 
       - persist_to_workspace:
@@ -70,281 +70,129 @@ references:
             - zm-onlyoffice
             - zm-pkg-tool
             - zm-nexus
-            
-  # Develop packaging: Ubuntu
-  build_and_isolate_ubuntu: &build_and_isolate_ubuntu
+
+  compile_onlyoffice_tarball:
+    working_directory: ~/zm-onlyoffice
+    executor:
+      name: base
+      os: ubuntu-22.04
+    environment:
+      ONLYOFFICE_VERSION_OVERRIDE: "<< pipeline.parameters.override_version_tag >>"
     steps:
       - attach_workspace:
           at: ..
 
       - run:
-          name: Creating Packages (Ubuntu develop-snapshot)
-          no_output_timeout: 30m
+          name: Build OnlyOffice tarball on OCI VM
+          no_output_timeout: 10h
           command: |
-            set -euo pipefail
-
-            cp Makefile.build Makefile.build.orig
-            restore_makefile() {
-              if [ -f Makefile.build.orig ]; then
-                mv Makefile.build.orig Makefile.build
-              fi
-            }
-            trap restore_makefile EXIT
-
-            sed -i 's|--pkg-release=1 |--pkg-release=1~develop-snapshot |' \
-              Makefile.build
-
-            echo "=== Modified Makefile.build for Ubuntu develop-snapshot ==="
-            grep pkg-release Makefile.build
-
-            bash scripts/circleci_tarball_router.sh package
-
-      - run:
-          name: Isolate and Verify Ubuntu Package
-          command: |
-            set -euo pipefail
-
-            echo "Using PLATFORM_TAG=${PLATFORM_TAG}"
-
-            OUTPUT_DIR="build/dist_workspace/${PLATFORM_TAG}"
-            mkdir -p "$OUTPUT_DIR"
-
-            find build/dist/ -type f -name "*.deb" \
-              -exec mv {} "$OUTPUT_DIR/" \;
-
-            mapfile -t PACKAGES < <(
-              find "$OUTPUT_DIR" -maxdepth 1 -type f -name "*.deb"
-            )
-
-            if [ "${#PACKAGES[@]}" -eq 0 ]; then
-              echo "ERROR: No Debian package generated for ${PLATFORM_TAG}."
-              exit 1
-            fi
-
-            echo "Generated packages:"
-            ls -lh "$OUTPUT_DIR"
-            PACKAGE="${PACKAGES[0]}"
-            CHECK_DIR="$(mktemp -d)"
-            dpkg-deb -x "$PACKAGE" "$CHECK_DIR"
-
-            for file in createdb.sql jq process_id.json zmonlyofficeconfig; do
-              cmp "bin/$file" "$CHECK_DIR/opt/zimbra/onlyoffice/bin/$file"
-            done
-
-            test -x "$CHECK_DIR/opt/zimbra/onlyoffice/bin/jq"
-            echo "All four bin files match the repository copies in the package."
-
-      - run:
-          name: Install and Verify Ubuntu Package
-          command: |
-            set -euo pipefail
-
-            mapfile -t PACKAGES < <(
-              find "build/dist_workspace/${PLATFORM_TAG}" \
-                -maxdepth 1 -type f -name "*.deb"
-            )
-
-            if [ "${#PACKAGES[@]}" -ne 1 ]; then
-              echo "ERROR: Expected exactly one Debian package."
-              exit 1
-            fi
-
-            PACKAGE="${PACKAGES[0]}"
-
-            echo "Installing package: $PACKAGE"
-            sudo dpkg -i "$PACKAGE"
-
-            echo "Verifying installed OnlyOffice files..."
-
-            test -d /opt/zimbra/onlyoffice
-            test -x /opt/zimbra/onlyoffice/bin/jq
-            test -f /opt/zimbra/onlyoffice/bin/zmonlyofficeconfig
-
-            echo "Package installation and file verification successful."
+            bash scripts/circleci_tarball_router.sh compile \
+              "${ONLYOFFICE_VERSION_OVERRIDE}" \
+              "<< pipeline.parameters.server_branch >>"
 
       - store_artifacts:
-          path: build/dist_workspace
+          path: build/dist_tarball
 
       - persist_to_workspace:
           root: ..
           paths:
-            - zm-onlyoffice/build/dist_workspace
+            - zm-onlyoffice/build/dist_tarball
 
-  # Develop packaging: CentOS/Rocky
-  build_and_isolate_c8c9: &build_and_isolate_c8c9
+  package:
+    parameters:
+      os:
+        type: string
+      platform:
+        type: string
+      release:
+        type: string
+        default: ""
+      compare_bin_files:
+        type: boolean
+        default: false
+      use_compiled_tarball:
+        type: string
+        default: ""
+    working_directory: ~/zm-onlyoffice
+    executor:
+      name: base
+      os: << parameters.os >>
+      size: medium
+    environment:
+      PLATFORM_TAG: "<< parameters.platform >>"
+      USE_COMPILED_TARBALL: "<< parameters.use_compiled_tarball >>"
     steps:
       - attach_workspace:
           at: ..
 
       - run:
-          name: Creating Packages (CentOS/Rocky develop-snapshot)
+          name: Create package
           no_output_timeout: 30m
           command: |
             set -euo pipefail
 
-            cp Makefile.build Makefile.build.orig
-            restore_makefile() {
-              if [ -f Makefile.build.orig ]; then
-                mv Makefile.build.orig Makefile.build
-              fi
-            }
-            trap restore_makefile EXIT
-
-            sed -i 's|--pkg-release=1 |--pkg-release=1_develop_snapshot |' \
-              Makefile.build
-
-            echo "=== Modified Makefile.build for CentOS/Rocky develop-snapshot ==="
-            grep pkg-release Makefile.build
+            release="<< parameters.release >>"
+            if [ -n "$release" ]; then
+              cp Makefile.build Makefile.build.orig
+              trap 'mv Makefile.build.orig Makefile.build' EXIT
+              sed -i "s|--pkg-release=1 |--pkg-release=1${release} |" Makefile.build
+              grep pkg-release Makefile.build
+            fi
 
             bash scripts/circleci_tarball_router.sh package
 
       - run:
-          name: Isolate and Verify RPM Package
+          name: Isolate and verify package
           command: |
             set -euo pipefail
 
-            echo "Using PLATFORM_TAG=${PLATFORM_TAG}"
+            out="build/dist_workspace/${PLATFORM_TAG}"
+            mkdir -p "$out"
 
-            OUTPUT_DIR="build/dist_workspace/${PLATFORM_TAG}"
-            mkdir -p "$OUTPUT_DIR"
+            find build/dist -type f \( -name "*.deb" -o -name "*.x86_64.rpm" \) \
+              -exec mv {} "$out/" \;
 
-            find build/dist/ -type f -name "*.x86_64.rpm" \
-              -exec mv {} "$OUTPUT_DIR/" \;
-
-            mapfile -t PACKAGES < <(
-              find "$OUTPUT_DIR" -maxdepth 1 -type f -name "*.x86_64.rpm"
+            mapfile -t pkgs < <(
+              find "$out" -maxdepth 1 -type f \( -name "*.deb" -o -name "*.x86_64.rpm" \)
             )
 
-            if [ "${#PACKAGES[@]}" -eq 0 ]; then
-              echo "ERROR: No RPM package generated for ${PLATFORM_TAG}."
+            if [ "${#pkgs[@]}" -ne 1 ]; then
+              echo "package: ERROR: expected 1 package for ${PLATFORM_TAG}, found ${#pkgs[@]}" >&2
               exit 1
             fi
+            ls -lh "$out"
 
-            echo "Generated packages:"
-            ls -lh "$OUTPUT_DIR"
+            if [ "<< parameters.compare_bin_files >>" = "true" ]; then
+              check_dir="$(mktemp -d)"
+              dpkg-deb -x "${pkgs[0]}" "$check_dir"
+              for f in createdb.sql jq process_id.json zmonlyofficeconfig; do
+                cmp "bin/$f" "$check_dir/opt/zimbra/onlyoffice/bin/$f"
+              done
+              test -x "$check_dir/opt/zimbra/onlyoffice/bin/jq"
+              echo "package: bin files match repository copies"
+            fi
 
       - run:
-          name: Install and Verify CentOS/Rocky Package
+          name: Install and verify package
           command: |
             set -euo pipefail
 
-            mapfile -t PACKAGES < <(
-              find "build/dist_workspace/${PLATFORM_TAG}" \
-                -maxdepth 1 -type f -name "*.x86_64.rpm"
-            )
+            pkg="$(find "build/dist_workspace/${PLATFORM_TAG}" -maxdepth 1 -type f \
+              \( -name "*.deb" -o -name "*.x86_64.rpm" \))"
 
-            if [ "${#PACKAGES[@]}" -ne 1 ]; then
-              echo "ERROR: Expected exactly one RPM package."
-              exit 1
-            fi
-
-            PACKAGE="${PACKAGES[0]}"
-
-            echo "Installing package: $PACKAGE"
-            sudo rpm -Uvh --replacepkgs "$PACKAGE"
-
-            echo "Verifying installed OnlyOffice files..."
-
-            test -d /opt/zimbra/onlyoffice
-            test -x /opt/zimbra/onlyoffice/bin/jq
-            test -f /opt/zimbra/onlyoffice/bin/zmonlyofficeconfig
-
-            echo "Package installation and file verification successful."
-
-      - store_artifacts:
-          path: build/dist_workspace
-
-      - persist_to_workspace:
-          root: ..
-          paths:
-            - zm-onlyoffice/build/dist_workspace
-
-  # Non-develop packaging
-  build_creation_steps_non_develop: &build_creation_steps_non_develop
-    steps:
-      - attach_workspace:
-          at: ..
-
-      - run:
-          name: Creating Packages (Standard release)
-          no_output_timeout: 30m
-          command: |
-            set -euo pipefail
-
-            bash scripts/circleci_tarball_router.sh package
-
-      - run:
-          name: Isolate and Verify Platform Packages
-          command: |
-            set -euo pipefail
-
-            echo "Using PLATFORM_TAG=${PLATFORM_TAG}"
-
-            OUTPUT_DIR="build/dist_workspace/${PLATFORM_TAG}"
-            mkdir -p "$OUTPUT_DIR"
-
-            find build/dist/ -type f \
-              \( -name "*.deb" -o -name "*.x86_64.rpm" \) \
-              -exec mv {} "$OUTPUT_DIR/" \;
-
-            mapfile -t PACKAGES < <(
-              find "$OUTPUT_DIR" -maxdepth 1 -type f \
-                \( -name "*.deb" -o -name "*.x86_64.rpm" \)
-            )
-
-            if [ "${#PACKAGES[@]}" -eq 0 ]; then
-              echo "ERROR: No package generated for ${PLATFORM_TAG}."
-              exit 1
-            fi
-
-            if [ "${#PACKAGES[@]}" -ne 1 ]; then
-              echo "ERROR: Expected exactly one package for ${PLATFORM_TAG}."
-              exit 1
-            fi
-
-            echo "Generated packages:"
-            ls -lh "$OUTPUT_DIR"
-
-      - run:
-          name: Install and Verify Generated Package
-          command: |
-            set -euo pipefail
-
-            mapfile -t PACKAGES < <(
-              find "build/dist_workspace/${PLATFORM_TAG}" \
-                -maxdepth 1 -type f \
-                \( -name "*.deb" -o -name "*.x86_64.rpm" \)
-            )
-
-            if [ "${#PACKAGES[@]}" -ne 1 ]; then
-              echo "ERROR: Expected exactly one package for ${PLATFORM_TAG}."
-              exit 1
-            fi
-
-            PACKAGE="${PACKAGES[0]}"
-
-            case "$PACKAGE" in
-              *.deb)
-                echo "Installing Debian package: $PACKAGE"
-                sudo dpkg -i "$PACKAGE"
-                ;;
-              *.rpm)
-                echo "Installing RPM package: $PACKAGE"
-                sudo rpm -Uvh --replacepkgs "$PACKAGE"
-                ;;
+            case "$pkg" in
+              *.deb) sudo dpkg -i "$pkg" ;;
+              *.rpm) sudo rpm -Uvh --replacepkgs "$pkg" ;;
               *)
-                echo "ERROR: Unsupported package format: $PACKAGE"
+                echo "package: ERROR: unsupported package: ${pkg}" >&2
                 exit 1
                 ;;
             esac
 
-            echo "Verifying installed OnlyOffice files..."
-
             test -d /opt/zimbra/onlyoffice
             test -x /opt/zimbra/onlyoffice/bin/jq
             test -f /opt/zimbra/onlyoffice/bin/zmonlyofficeconfig
-
-            echo "Package installation and file verification successful."
+            echo "package: installed and verified ${pkg}"
 
       - store_artifacts:
           path: build/dist_workspace
@@ -354,14 +202,18 @@ references:
           paths:
             - zm-onlyoffice/build/dist_workspace
 
-  # Nexus publishing
-  publish_packages_job_steps: &publish_packages_job_steps
+  publish_packages:
+    working_directory: ~/zm-onlyoffice
+    circleci_ip_ranges: true
+    executor:
+      name: base
+      os: ubuntu-22.04
     steps:
       - attach_workspace:
           at: ..
 
       - run:
-          name: Publish package artifacts to Nexus
+          name: Publish packages to Nexus
           command: |
             set -euo pipefail
 
@@ -369,257 +221,27 @@ references:
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y curl
 
             mkdir -p build/dist_flat
-
             while IFS= read -r f; do
               tag="$(basename "$(dirname "$f")")"
               mkdir -p "build/dist_flat/${tag}"
               cp "$f" "build/dist_flat/${tag}/"
             done < <(
-              find build/dist_workspace/ -type f \
-                \( -name "*.deb" -o -name "*.x86_64.rpm" \)
+              find build/dist_workspace -type f \( -name "*.deb" -o -name "*.x86_64.rpm" \)
             )
 
-            echo "=== Flat dist ready for Nexus upload ==="
-            find build/dist_flat -type f | sort
-
-            if ! find build/dist_flat -type f | grep -q .; then
-              echo "ERROR: No packages available for Nexus publishing."
+            if [ -z "$(find build/dist_flat -type f)" ]; then
+              echo "publish-packages: ERROR: no packages available for Nexus" >&2
               exit 1
             fi
+            find build/dist_flat -type f | sort
 
-            bash ../zm-nexus/scripts/publish-packages-to-nexus.sh \
-              "build/dist_flat"
+            bash ../zm-nexus/scripts/publish-packages-to-nexus.sh build/dist_flat
 
-############################################################################
-jobs:
-  # On-demand source compilation
-  compile_onlyoffice_tarball:
-    working_directory: ~/zm-onlyoffice
-    shell: /bin/bash -eo pipefail
-    environment:
-      ONLYOFFICE_VERSION_OVERRIDE: "<< pipeline.parameters.override_version_tag >>"
-    docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-22.04
-        auth:
-          username: $DOCKER_USER
-          password: $DOCKER_PASS
-    resource_class: small
-    
-    steps:
-      - attach_workspace:
-          at: ..
-
-      - run:
-          name: Build OnlyOffice Tarball on OCI VM
-          no_output_timeout: 10h
-          command: |
-            bash scripts/circleci_tarball_router.sh compile \
-              "${ONLYOFFICE_VERSION_OVERRIDE}" \
-              "<< pipeline.parameters.server_branch >>"
-
-      - store_artifacts:
-          path: build/dist_tarball
-
-      - persist_to_workspace:
-          root: ..
-          paths:
-            - zm-onlyoffice/build/dist_tarball
-
-      - run:
-          name: Install Docker CLI
-          command: |
-            set -euo pipefail
-            if ! command -v docker >/dev/null 2>&1; then
-              sudo apt-get update
-              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io
-            fi
-            docker version
-
-      - run:
-          name: Build OnlyOffice Tarball From Source
-          no_output_timeout: 10h
-          command: |
-            bash scripts/circleci_tarball_router.sh compile \
-              "${ONLYOFFICE_VERSION_OVERRIDE}" \
-              "<< pipeline.parameters.server_branch >>"
-
-      - store_artifacts:
-          path: build/dist_tarball
-
-      - persist_to_workspace:
-          root: ..
-          paths:
-            - zm-onlyoffice/build/dist_tarball
-
-  # Checkout and dependency preparation
-  checkout:
-    working_directory: ~/zm-onlyoffice
-    shell: /bin/bash -eo pipefail
-    docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-22.04
-        auth:
-          username: $DOCKER_USER
-          password: $DOCKER_PASS
-    resource_class: small
-    <<: *checkout_job_steps
-
-  # Develop Ubuntu jobs
-  build_u24:
-    working_directory: ~/zm-onlyoffice
-    docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-24.04
-        auth:
-          username: $DOCKER_USER
-          password: $DOCKER_PASS
-    resource_class: medium
-    environment:
-      PLATFORM_TAG: u24
-    <<: *build_and_isolate_ubuntu
-
-  build_u22:
-    working_directory: ~/zm-onlyoffice
-    docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-22.04
-        auth:
-          username: $DOCKER_USER
-          password: $DOCKER_PASS
-    resource_class: medium
-    environment:
-      PLATFORM_TAG: u22
-    <<: *build_and_isolate_ubuntu
-
-  build_u20:
-    working_directory: ~/zm-onlyoffice
-    docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-20.04
-        auth:
-          username: $DOCKER_USER
-          password: $DOCKER_PASS
-    resource_class: medium
-    environment:
-      PLATFORM_TAG: u20
-    <<: *build_and_isolate_ubuntu
-
-  # Develop CentOS/Rocky
-  build_c9:
-    working_directory: ~/zm-onlyoffice
-    docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-centos-9
-        auth:
-          username: $DOCKER_USER
-          password: $DOCKER_PASS
-    resource_class: medium
-    environment:
-      PLATFORM_TAG: c9
-    <<: *build_and_isolate_c8c9
-
-  build_c8:
-    working_directory: ~/zm-onlyoffice
-    docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-centos-8
-        auth:
-          username: $DOCKER_USER
-          password: $DOCKER_PASS
-    resource_class: medium
-    environment:
-      PLATFORM_TAG: c8
-    <<: *build_and_isolate_c8c9
-
-  publish_packages:
-    working_directory: ~/zm-onlyoffice
-    circleci_ip_ranges: true
-    docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-22.04
-        auth:
-          username: $DOCKER_USER
-          password: $DOCKER_PASS
-    resource_class: small
-    <<: *publish_packages_job_steps
-
-  # Non-develop Ubuntu
-  build_u24_non_develop:
-    working_directory: ~/zm-onlyoffice
-    docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-24.04
-        auth:
-          username: $DOCKER_USER
-          password: $DOCKER_PASS
-    resource_class: medium
-    environment:
-      PLATFORM_TAG: u24
-    <<: *build_creation_steps_non_develop
-
-  build_u22_non_develop:
-    working_directory: ~/zm-onlyoffice
-    docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-22.04
-        auth:
-          username: $DOCKER_USER
-          password: $DOCKER_PASS
-    resource_class: medium
-    environment:
-      PLATFORM_TAG: u22
-    <<: *build_creation_steps_non_develop
-
-  build_u20_non_develop:
-    working_directory: ~/zm-onlyoffice
-    docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-20.04
-        auth:
-          username: $DOCKER_USER
-          password: $DOCKER_PASS
-    resource_class: medium
-    environment:
-      PLATFORM_TAG: u20
-    <<: *build_creation_steps_non_develop
-
-  # Manual end-to-end test: package the tarball built in this workflow.
-  build_u20_compiled_tarball:
-    working_directory: ~/zm-onlyoffice
-    docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-20.04
-        auth:
-          username: $DOCKER_USER
-          password: $DOCKER_PASS
-    resource_class: medium
-    environment:
-      PLATFORM_TAG: u20
-      USE_COMPILED_TARBALL: "true"
-    <<: *build_creation_steps_non_develop
-
-  # Non-develop CentOS/Rocky
-  build_c9_non_develop:
-    working_directory: ~/zm-onlyoffice
-    docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-centos-9
-        auth:
-          username: $DOCKER_USER
-          password: $DOCKER_PASS
-    resource_class: medium
-    environment:
-      PLATFORM_TAG: c9
-    <<: *build_creation_steps_non_develop
-
-  build_c8_non_develop:
-    working_directory: ~/zm-onlyoffice
-    docker:
-      - image: $DOCKER_REGISTRY/zm-base-os:devcore-centos-8
-        auth:
-          username: $DOCKER_USER
-          password: $DOCKER_PASS
-    resource_class: medium
-    environment:
-      PLATFORM_TAG: c8
-    <<: *build_creation_steps_non_develop
-
-  # Non-develop package ZIP upload to OCI
   upload_pkgs_to_oci_s3:
     working_directory: ~/zm-onlyoffice
     docker:
       - image: cimg/python:3.10
     resource_class: small
-    environment:
-      ONLYOFFICE_VERSION_OVERRIDE: "<< pipeline.parameters.override_version_tag >>"
     steps:
       - attach_workspace:
           at: ..
@@ -629,13 +251,11 @@ jobs:
           no_output_timeout: 30m
           command: |
             set -euo pipefail
-
             : "${OCI_PAR_URL:?OCI_PAR_URL is not set}"
 
-            VERSION="${ONLYOFFICE_VERSION_OVERRIDE:-}"
-            if [[ -z "$VERSION" ]]; then
-              if [[ -f release.env ]]; then
-                # shellcheck disable=SC1091
+            VERSION="<< pipeline.parameters.override_version_tag >>"
+            if [ -z "$VERSION" ]; then
+              if [ -f release.env ]; then
                 source release.env
               fi
               VERSION="${ONLYOFFICE_VERSION:-}"
@@ -647,11 +267,8 @@ jobs:
             fi
 
             for tag in u24 u22 u20 c9 c8; do
-              mapfile -t FILES < <(
-                find "build/dist_workspace/${tag}" -maxdepth 1 -type f \
-                  \( -name "*.deb" -o -name "*.x86_64.rpm" \) 2>/dev/null
-              )
-              if [[ "${#FILES[@]}" -eq 0 ]]; then
+              if [ -z "$(find "build/dist_workspace/${tag}" -maxdepth 1 -type f \
+                \( -name "*.deb" -o -name "*.x86_64.rpm" \) 2>/dev/null)" ]; then
                 echo "upload-packages-to-oci: ERROR: no package found for ${tag}" >&2
                 exit 1
               fi
@@ -669,12 +286,9 @@ jobs:
 
             echo "upload-packages-to-oci: uploaded: ${OBJECT_PATH}"
 
-
-############################################################################
 workflows:
   version: 2
 
-  # On-demand compilation and manual U20 handoff test
   tarball-compilation-workflow:
     when: << pipeline.parameters.compile_tarball >>
     jobs:
@@ -682,30 +296,30 @@ workflows:
           type: approval
 
       - checkout:
-          requires:
-            - hold_compilation_start
-          context:
-            - docker-dev-registry
-            - nexus-dev-artifactory
+          requires: [hold_compilation_start]
+          context: [docker-dev-registry, nexus-dev-artifactory]
 
       - compile_onlyoffice_tarball:
-          requires:
-            - checkout
+          requires: [checkout]
           context:
             - docker-dev-registry
             - nexus-dev-artifactory
             - oracle
             - onlyoffice-compile-oci
 
-      - build_u20_compiled_tarball:
-          requires:
-            - compile_onlyoffice_tarball
-          context:
-            - docker-dev-registry
+      - package:
+          name: build_u20_compiled_tarball
+          os: ubuntu-20.04
+          platform: u20
+          use_compiled_tarball: "true"
+          requires: [compile_onlyoffice_tarball]
+          context: [docker-dev-registry]
 
-  # Develop packaging workflow
   develop-workflow:
-    when: *when_develop_workflow
+    when:
+      and:
+        - not: << pipeline.parameters.compile_tarball >>
+        - equal: [ << pipeline.git.branch >>, "develop" ]
     jobs:
       - checkout:
           context:
@@ -714,45 +328,63 @@ workflows:
             - oracle
             - onlyoffice-compile-oci
 
-      - build_u24:
+      - package:
+          name: build_u24
+          os: ubuntu-24.04
+          platform: u24
+          release: "~develop-snapshot"
+          compare_bin_files: true
           requires: [checkout]
           context: [docker-dev-registry]
 
-      - build_u22:
+      - package:
+          name: build_u22
+          os: ubuntu-22.04
+          platform: u22
+          release: "~develop-snapshot"
+          compare_bin_files: true
           requires: [checkout]
           context: [docker-dev-registry]
 
-      - build_u20:
+      - package:
+          name: build_u20
+          os: ubuntu-20.04
+          platform: u20
+          release: "~develop-snapshot"
+          compare_bin_files: true
           requires: [checkout]
           context: [docker-dev-registry]
 
-      - build_c9:
+      - package:
+          name: build_c9
+          os: centos-9
+          platform: c9
+          release: "_develop_snapshot"
           requires: [checkout]
           context: [docker-dev-registry]
 
-      - build_c8:
+      - package:
+          name: build_c8
+          os: centos-8
+          platform: c8
+          release: "_develop_snapshot"
           requires: [checkout]
           context: [docker-dev-registry]
 
       - hold_nexus_push:
           type: approval
-          requires:
-            - build_u24
-            - build_u22
-            - build_u20
-            - build_c9
-            - build_c8
+          requires: [build_u24, build_u22, build_u20, build_c9, build_c8]
 
       - publish_packages:
-          requires:
-            - hold_nexus_push
-          context:
-            - docker-dev-registry
-            - nexus-dev-artifactory
+          requires: [hold_nexus_push]
+          context: [docker-dev-registry, nexus-dev-artifactory]
 
-  # Non-develop packaging workflow
   non-develop-workflow:
-    when: *when_non_develop_workflow
+    when:
+      and:
+        - not: << pipeline.parameters.compile_tarball >>
+        - not:
+            equal: [ << pipeline.git.branch >>, "develop" ]
     jobs:
       - checkout:
           context:
@@ -761,23 +393,38 @@ workflows:
             - oracle
             - onlyoffice-compile-oci
 
-      - build_u24_non_develop:
+      - package:
+          name: build_u24_non_develop
+          os: ubuntu-24.04
+          platform: u24
           requires: [checkout]
           context: [docker-dev-registry]
 
-      - build_u22_non_develop:
+      - package:
+          name: build_u22_non_develop
+          os: ubuntu-22.04
+          platform: u22
           requires: [checkout]
           context: [docker-dev-registry]
 
-      - build_u20_non_develop:
+      - package:
+          name: build_u20_non_develop
+          os: ubuntu-20.04
+          platform: u20
           requires: [checkout]
           context: [docker-dev-registry]
 
-      - build_c9_non_develop:
+      - package:
+          name: build_c9_non_develop
+          os: centos-9
+          platform: c9
           requires: [checkout]
           context: [docker-dev-registry]
 
-      - build_c8_non_develop:
+      - package:
+          name: build_c8_non_develop
+          os: centos-8
+          platform: c8
           requires: [checkout]
           context: [docker-dev-registry]
 
@@ -791,7 +438,5 @@ workflows:
             - build_c8_non_develop
 
       - upload_pkgs_to_oci_s3:
-          requires:
-            - hold_s3_pkg_upload
-          context:
-            - oracle
+          requires: [hold_s3_pkg_upload]
+          context: [oracle]
