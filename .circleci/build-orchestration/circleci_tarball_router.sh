@@ -6,11 +6,12 @@ set -euo pipefail
 #   circleci_tarball_router.sh compile <version> <server_branch>
 #   circleci_tarball_router.sh package
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+cd "$REPO_ROOT"
 
-if [[ -f release.env ]]; then
-  # shellcheck disable=SC1091
-  source release.env
+if [[ -f "$REPO_ROOT/release.env" ]]; then
+  source "$REPO_ROOT/release.env"
 fi
 
 TARGET_OS="u14"
