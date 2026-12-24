@@ -37,9 +37,9 @@ needs_new_tarball() {
 
     Makefile.build|pkg-build.pl|\
     scripts/preinst.sh|scripts/postinst.sh|\
-    build-orchestration/circleci_tarball_router.sh|\
-    build-orchestration/compile_onlyoffice_on_oci_vm.sh|\
-    build-orchestration/build_onlyoffice_tarball.sh|\
+    .circleci/build-orchestration/circleci_tarball_router.sh|\
+    .circleci/build-orchestration/compile_onlyoffice_on_oci_vm.sh|\
+    .circleci/build-orchestration/build_onlyoffice_tarball.sh|\
     bin/zmonlyofficeconfig|\
     bin/createdb.sql|bin/jq|bin/process_id.json|\
     .circleci/*|.github/*|.gitignore|.travis.yml|\
