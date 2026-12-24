@@ -167,7 +167,7 @@ compile_and_publish() {
   rm -rf build/dist_tarball
 
   echo "tarball-router: compiling version=${VERSION} server_branch=${SERVER_BRANCH}"
-  bash build-orchestration/compile_onlyoffice_on_oci_vm.sh "$VERSION" "$SERVER_BRANCH"
+  bash .circleci/build-orchestration/compile_onlyoffice_on_oci_vm.sh "$VERSION" "$SERVER_BRANCH"
 
   for file in "$NAME" "${NAME}.sha256"; do
     if [[ ! -s "build/dist_tarball/${file}" ]]; then
