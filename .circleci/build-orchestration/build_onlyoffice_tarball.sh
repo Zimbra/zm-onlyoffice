@@ -49,7 +49,7 @@ done
 : "${OCI_PAR_URL:?onlyoffice-build: OCI_PAR_URL is required to upload the tarball}"
 : "${CIRCLE_BRANCH:?onlyoffice-build: CIRCLE_BRANCH is required to upload the tarball}"
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT_DIR="${REPO_DIR}/build/dist_tarball"
 TARBALL_NAME="zimbra-onlyoffice-${VERSION}.tar.gz"
 BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/onlyoffice-build.XXXXXX")"
