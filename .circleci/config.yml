@@ -4,7 +4,7 @@ parameters:
   compile_tarball:
     type: boolean
     default: false
-    description: "Trigger on-demand OnlyOffice tarball compilation, Default is false."
+    description: "Trigger on-demand OnlyOffice tarball compilation. Default is false."
 
   override_version_tag:
     type: string
