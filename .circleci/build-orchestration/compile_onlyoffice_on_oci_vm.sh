@@ -7,7 +7,7 @@ set -euo pipefail
 VERSION="${1:?Usage: compile_onlyoffice_on_oci_vm.sh VERSION SERVER_BRANCH}"
 SERVER_BRANCH="${2:?Usage: compile_onlyoffice_on_oci_vm.sh VERSION SERVER_BRANCH}"
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_ID="${CIRCLE_BUILD_NUM:-local}"
 TF_REPO_DIR="${TMPDIR:-/tmp}/zm-terraform-poc-${BUILD_ID}"
 SSH_DIR="${TMPDIR:-/tmp}/onlyoffice-ssh-${BUILD_ID}"
