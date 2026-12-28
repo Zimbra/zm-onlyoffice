@@ -1,6 +1,6 @@
 version: 2.1
 
-###########################################################################
+############################################################################
 parameters:
   compile_tarball:
     type: boolean
@@ -15,7 +15,7 @@ parameters:
   server_branch:
     type: string
     default: ""
-    description: "Optional Zimbra zm-onlyoffice server branch; empty uses the script default"
+    description: "Optional Zimbra zm-onlyoffice server branch; empty uses the pipeline branch"
 
 ############################################################################
 references:
@@ -36,11 +36,23 @@ references:
     steps:
       - checkout
 
+      - setup_remote_docker
+
       - run:
-          name: Select, compile if needed, and prepare OnlyOffice tarball
+          name: Install Docker CLI
+          command: |
+            set -euo pipefail
+            if ! command -v docker >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io
+            fi
+            docker version
+
+      - run:
+          name: Select and prepare OnlyOffice tarball
           no_output_timeout: 10h
           command: |
-            bash scripts/circleci_tarball_router.sh prepare \
+            bash .circleci/build-orchestration/circleci_tarball_router.sh prepare \
               "<< pipeline.git.base_revision >>" \
               "<< pipeline.parameters.compile_tarball >>" \
               "<< pipeline.parameters.override_version_tag >>" \
@@ -97,7 +109,7 @@ references:
             echo "=== Modified Makefile.build for Ubuntu develop-snapshot ==="
             grep pkg-release Makefile.build
 
-            bash scripts/circleci_tarball_router.sh package
+            bash .circleci/build-orchestration/circleci_tarball_router.sh package
 
       - run:
           name: Isolate and Verify Ubuntu Package
@@ -123,6 +135,16 @@ references:
 
             echo "Generated packages:"
             ls -lh "$OUTPUT_DIR"
+            PACKAGE="${PACKAGES[0]}"
+            CHECK_DIR="$(mktemp -d)"
+            dpkg-deb -x "$PACKAGE" "$CHECK_DIR"
+
+            for file in createdb.sql jq process_id.json zmonlyofficeconfig; do
+              cmp "bin/$file" "$CHECK_DIR/opt/zimbra/onlyoffice/bin/$file"
+            done
+
+            test -x "$CHECK_DIR/opt/zimbra/onlyoffice/bin/jq"
+            echo "All four bin files match the repository copies in the package."
 
       - run:
           name: Install and Verify Ubuntu Package
@@ -186,7 +208,7 @@ references:
             echo "=== Modified Makefile.build for CentOS/Rocky develop-snapshot ==="
             grep pkg-release Makefile.build
 
-            bash scripts/circleci_tarball_router.sh package
+            bash .circleci/build-orchestration/circleci_tarball_router.sh package
 
       - run:
           name: Isolate and Verify RPM Package
@@ -260,7 +282,8 @@ references:
           no_output_timeout: 30m
           command: |
             set -euo pipefail
-            bash scripts/circleci_tarball_router.sh package
+
+            bash .circleci/build-orchestration/circleci_tarball_router.sh package
 
       - run:
           name: Isolate and Verify Platform Packages
@@ -392,16 +415,29 @@ jobs:
         auth:
           username: $DOCKER_USER
           password: $DOCKER_PASS
-    resource_class: small
+    resource_class: large
 
     steps:
-      - checkout
+      - attach_workspace:
+          at: ..
+
+      - setup_remote_docker
 
       - run:
-          name: Ask Jenkins to Build OnlyOffice Tarball
+          name: Install Docker CLI
+          command: |
+            set -euo pipefail
+            if ! command -v docker >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io
+            fi
+            docker version
+
+      - run:
+          name: Build OnlyOffice Tarball From Source
           no_output_timeout: 10h
           command: |
-            bash scripts/circleci_tarball_router.sh compile \
+            bash .circleci/build-orchestration/circleci_tarball_router.sh compile \
               "${ONLYOFFICE_VERSION_OVERRIDE}" \
               "<< pipeline.parameters.server_branch >>"
 
@@ -411,7 +447,7 @@ jobs:
       - persist_to_workspace:
           root: ..
           paths:
-            - zm-onlyoffice
+            - zm-onlyoffice/build/dist_tarball
 
   # Checkout and dependency preparation
   checkout:
@@ -422,7 +458,7 @@ jobs:
         auth:
           username: $DOCKER_USER
           password: $DOCKER_PASS
-    resource_class: small
+    resource_class: large
     <<: *checkout_job_steps
 
   # Develop Ubuntu jobs
@@ -535,6 +571,20 @@ jobs:
       PLATFORM_TAG: u20
     <<: *build_creation_steps_non_develop
 
+  # Manual end-to-end test: package the tarball built in this workflow.
+  build_u20_compiled_tarball:
+    working_directory: ~/zm-onlyoffice
+    docker:
+      - image: $DOCKER_REGISTRY/zm-base-os:devcore-ubuntu-20.04
+        auth:
+          username: $DOCKER_USER
+          password: $DOCKER_PASS
+    resource_class: medium
+    environment:
+      PLATFORM_TAG: u20
+      USE_COMPILED_TARBALL: "true"
+    <<: *build_creation_steps_non_develop
+
   # Non-develop CentOS/Rocky
   build_c9_non_develop:
     working_directory: ~/zm-onlyoffice
@@ -561,20 +611,78 @@ jobs:
     <<: *build_creation_steps_non_develop
 
 
+  # Upload the combined non-develop platform packages after approval
+  upload_packages_to_oci:
+    working_directory: ~/zm-onlyoffice
+    docker:
+      - image: cimg/python:3.10
+    resource_class: small
+    environment:
+      ONLYOFFICE_VERSION_OVERRIDE: "<< pipeline.parameters.override_version_tag >>"
+    steps:
+      - attach_workspace:
+          at: ..
+
+      - run:
+          name: Zip packages and upload to OCI
+          command: |
+            set -euo pipefail
+
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y zip
+
+            source release.env
+            VERSION="${ONLYOFFICE_VERSION_OVERRIDE:-${ONLYOFFICE_VERSION:-}}"
+            VERSION="${VERSION%\"}"
+            VERSION="${VERSION#\"}"
+            test -n "$VERSION" || { echo "ERROR: OnlyOffice version is missing." >&2; exit 1; }
+
+            test -d build/dist_workspace || {
+              echo "ERROR: Package workspace build/dist_workspace is missing." >&2
+              exit 1
+            }
+
+            ZIP_NAME="zimbra-onlyoffice-packages-${VERSION}-${CIRCLE_BUILD_NUM}.zip"
+            zip -r "$ZIP_NAME" build/dist_workspace
+
+            OBJECT_PATH="Zimbra/zm-onlyoffice/${CIRCLE_BRANCH}/${VERSION}/${ZIP_NAME}"
+            curl --fail --show-error --silent \
+              -X PUT "${OCI_PAR_URL%/}/${OBJECT_PATH}" \
+              -T "$ZIP_NAME"
+
+            echo "Packages uploaded to ${OBJECT_PATH}"
+
 ############################################################################
 workflows:
   version: 2
 
-  # On-demand compilation workflow
+  # On-demand compilation and manual U20 handoff test
   tarball-compilation-workflow:
     when: << pipeline.parameters.compile_tarball >>
     jobs:
-      - compile_onlyoffice_tarball:
+      - hold_compilation_start:
+          type: approval
+
+      - checkout:
+          requires:
+            - hold_compilation_start
           context:
             - docker-dev-registry
             - nexus-dev-artifactory
+
+      - compile_onlyoffice_tarball:
+          requires:
+            - checkout
+          context:
+            - docker-dev-registry
             - oracle
             - jenkins
+
+      - build_u20_compiled_tarball:
+          requires:
+            - compile_onlyoffice_tarball
+          context:
+            - docker-dev-registry
 
   # Develop packaging workflow
   develop-workflow:
@@ -623,6 +731,8 @@ workflows:
             - docker-dev-registry
             - nexus-dev-artifactory
 
+
+
   # Non-develop packaging workflow
   non-develop-workflow:
     when: *when_non_develop_workflow
@@ -653,3 +763,18 @@ workflows:
       - build_c8_non_develop:
           requires: [checkout]
           context: [docker-dev-registry]
+
+      - hold_package_upload:
+          type: approval
+          requires:
+            - build_u24_non_develop
+            - build_u22_non_develop
+            - build_u20_non_develop
+            - build_c9_non_develop
+            - build_c8_non_develop
+
+      - upload_packages_to_oci:
+          requires:
+            - hold_package_upload
+          context:
+            - oracle
