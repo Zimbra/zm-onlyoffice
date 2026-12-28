@@ -1,24 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Usage:
-#   circleci_tarball_router.sh prepare <base_rev> <manual_compile> <version> <server_branch>
-#   circleci_tarball_router.sh compile <version> <server_branch>
-#   circleci_tarball_router.sh package
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-cd "$REPO_ROOT"
-
-if [[ -f "$REPO_ROOT/release.env" ]]; then
-  source "$REPO_ROOT/release.env"
+if [[ -f release.env ]]; then
+  # shellcheck disable=SC1091
+  source release.env
 fi
 
 TARGET_OS="u14"
 ARCH="linux_64"
+
+# OCI path:
+# Zimbra/zm-onlyoffice/<branch>/<version>/
 OCI_ROOT_DIR="Zimbra/zm-onlyoffice"
+
 CURL_RETRY=(--retry 3 --retry-delay 5)
-SOURCE_INFO_FILE="build/dist_tarball/tarball-source.txt"
 
 needs_new_tarball() {
   case "$1" in
@@ -38,9 +36,9 @@ needs_new_tarball() {
 
     Makefile.build|pkg-build.pl|\
     scripts/preinst.sh|scripts/postinst.sh|\
-    .circleci/build-orchestration/circleci_tarball_router.sh|\
-    .circleci/build-orchestration/compile_onlyoffice_on_oci_vm.sh|\
-    .circleci/build-orchestration/build_onlyoffice_tarball.sh|\
+    scripts/circleci_tarball_router.sh|\
+    scripts/compile_onlyoffice_on_oci_vm.sh|\
+    scripts/build_onlyoffice_tarball.sh|\
     bin/zmonlyofficeconfig|\
     bin/createdb.sql|bin/jq|bin/process_id.json|\
     .circleci/*|.github/*|.gitignore|.travis.yml|\
@@ -58,55 +56,62 @@ needs_new_tarball() {
 }
 
 encode_branch() {
-  python3 -c 'import sys, urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$1"
+  python3 - "$1" <<'PY'
+from urllib.parse import quote
+import sys
+print(quote(sys.argv[1], safe=""))
+PY
 }
 
-resolve_version() {
-  VERSION="${1:-${ONLYOFFICE_VERSION:-}}"
-
-  if [[ -z "$VERSION" ]]; then
-    echo "tarball-router: ERROR: version is missing, set ONLYOFFICE_VERSION in release.env or pass an override" >&2
-    exit 1
-  fi
-
-  if [[ ! "$VERSION" =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
-    echo "tarball-router: ERROR: invalid version: ${VERSION}" >&2
-    exit 1
-  fi
+tarball_name() {
+  printf 'zimbra-onlyoffice-%s.tar.gz' "$1"
 }
 
-init_oci_paths() {
-  : "${CIRCLE_BRANCH:?tarball-router: CIRCLE_BRANCH is empty, cannot select a tarball}"
-  : "${OCI_PAR_URL:?tarball-router: OCI_PAR_URL is required to store and reuse the tarball}"
+fingerprint_name() {
+  printf '%s.source_fingerprint' "$1"
+}
 
-  NAME="zimbra-onlyoffice-${VERSION}.tar.gz"
-  FP_NAME="${NAME}.source_fingerprint"
-  OBJECT_DIR="${OCI_ROOT_DIR}/$(encode_branch "$CIRCLE_BRANCH")/${VERSION}"
-  BASE="${OCI_PAR_URL%/}/${OBJECT_DIR}"
+oci_folder_url() {
+  local version="$1"
+  local branch_key
+
+  : "${OCI_PAR_URL:?OCI_PAR_URL is required for OCI tarball access}"
+  : "${CIRCLE_BRANCH:?CIRCLE_BRANCH is required to find the branch tarball}"
+
+  branch_key="$(encode_branch "$CIRCLE_BRANCH")"
+  printf '%s/%s/%s/%s' \
+    "${OCI_PAR_URL%/}" "$OCI_ROOT_DIR" "$branch_key" "$version"
 }
 
 http_download() {
   local code
+
   code="$(curl --silent "${CURL_RETRY[@]}" --location --path-as-is \
     --output "$2" --write-out '%{http_code}' "$1" 2>/dev/null || true)"
+
   printf '%s' "${code:-000}"
 }
 
 put_text() {
   local tmp rc=0
+
   tmp="$(mktemp)"
   printf '%s\n' "$2" > "$tmp"
+
   curl --fail --silent --show-error "${CURL_RETRY[@]}" --path-as-is \
     --upload-file "$tmp" "$1" || rc=$?
+
   rm -f "$tmp"
   return "$rc"
 }
 
 source_fingerprint() {
+  local version="$1"
   local entry meta path
 
   {
-    printf 'onlyoffice=%s target=%s arch=%s\n' "$VERSION" "$TARGET_OS" "$ARCH"
+    printf 'onlyoffice=%s target=%s arch=%s\n' \
+      "$version" "$TARGET_OS" "$ARCH"
 
     while IFS= read -r -d '' entry; do
       meta="${entry%%$'\t'*}"
@@ -120,10 +125,12 @@ source_fingerprint() {
 }
 
 stored_fingerprint() {
-  local tmp value=""
+  local base="$1" name="$2" tmp code value=""
 
   tmp="$(mktemp)"
-  if [[ "$(http_download "${BASE}/${FP_NAME}" "$tmp")" == "200" ]]; then
+  code="$(http_download "${base}/${name}.source_fingerprint" "$tmp")"
+
+  if [[ "$code" == "200" ]]; then
     value="$(tr -d '[:space:]' < "$tmp")"
   fi
 
@@ -132,115 +139,160 @@ stored_fingerprint() {
 }
 
 reuse_oci_tarball() {
+  local base="$1" name="$2" object_key="$3"
   local out="build/dist_tarball"
 
   rm -rf "$out"
   mkdir -p "$out"
 
-  echo "tarball-router: downloading ${OBJECT_DIR}/${NAME}"
+  echo "tarball-router: reuse-source=OCI"
+  echo "tarball-router: downloading-object=${object_key}"
 
-  if [[ "$(http_download "${BASE}/${NAME}" "${out}/${NAME}")" != "200" ]] ||
-     [[ "$(http_download "${BASE}/${NAME}.sha256" "${out}/${NAME}.sha256")" != "200" ]]; then
-    echo "tarball-router: reuse failed, tarball or checksum download failed"
+  if [[ "$(http_download "${base}/${name}" "${out}/${name}")" != "200" ]] ||
+     [[ "$(http_download "${base}/${name}.sha256" "${out}/${name}.sha256")" != "200" ]]; then
+    echo "tarball-router: reuse-failed: OCI tarball or checksum download failed"
     rm -rf "$out"
     return 1
   fi
 
-  if ! (cd "$out" && sha256sum -c "${NAME}.sha256"); then
-    echo "tarball-router: reuse failed, checksum mismatch"
+  if ! (cd "$out" && sha256sum -c "${name}.sha256"); then
+    echo "tarball-router: reuse-failed: checksum mismatch"
     rm -rf "$out"
     return 1
   fi
-}
 
-upload_file() {
-  curl --fail --silent --show-error "${CURL_RETRY[@]}" --path-as-is \
-    --upload-file "build/dist_tarball/$1" "${BASE}/$1"
+  echo "tarball-router: checksum=OK"
+  echo "tarball-router: reused-for-packaging=${out}/${name}"
 }
 
 compile_and_publish() {
-  echo "tarball-router: marking source fingerprint as building"
-  if ! put_text "${BASE}/${FP_NAME}" "building"; then
+  local version="$1" server_branch="$2" fingerprint="$3"
+  local base name fingerprint_object
+
+  base="$(oci_folder_url "$version")"
+  name="$(tarball_name "$version")"
+  fingerprint_object="$(fingerprint_name "$name")"
+
+  echo "tarball-router: invalidating-fingerprint: ${OCI_ROOT_DIR}/$(encode_branch "$CIRCLE_BRANCH")/${version}/${fingerprint_object}"
+
+  if ! put_text "${base}/${fingerprint_object}" "building"; then
     echo "tarball-router: ERROR: cannot write to OCI, check OCI_PAR_URL" >&2
     exit 1
   fi
 
   rm -rf build/dist_tarball
 
-  echo "tarball-router: compiling version=${VERSION} server_branch=${SERVER_BRANCH}"
-  bash .circleci/build-orchestration/compile_onlyoffice_on_oci_vm.sh "$VERSION" "$SERVER_BRANCH"
+  echo "tarball-router: requesting Jenkins compilation: version=${version} server_branch=${server_branch}"
+  bash scripts/trigger_jenkins_tarball.sh "$version" "$server_branch"
 
-  for file in "$NAME" "${NAME}.sha256"; do
-    if [[ ! -s "build/dist_tarball/${file}" ]]; then
-      echo "tarball-router: ERROR: ${file} was not returned from the OCI VM" >&2
-      exit 1
-    fi
-  done
+  # Jenkins publishes both files to the same OCI path. Download and verify
+  # them here before allowing CircleCI packaging to continue.
+  if ! reuse_oci_tarball "$base" "$name" "${OCI_ROOT_DIR}/$(encode_branch "$CIRCLE_BRANCH")/${version}/${name}"; then
+    echo "tarball-router: ERROR: Jenkins reported success but the OCI tarball could not be verified" >&2
+    exit 1
+  fi
+  echo "tarball-router: Jenkins tarball downloaded and checksum verified"
 
-  upload_file "$NAME"
-  upload_file "${NAME}.sha256"
-  echo "tarball-router: tarball uploaded to ${OBJECT_DIR}"
-
-  if [[ "$SERVER_BRANCH" == "$CIRCLE_BRANCH" ]]; then
-    if ! put_text "${BASE}/${FP_NAME}" "$FINGERPRINT"; then
+  if [[ "$server_branch" == "$CIRCLE_BRANCH" ]]; then
+    if ! put_text "${base}/${fingerprint_object}" "$fingerprint"; then
       echo "tarball-router: ERROR: could not save source fingerprint to OCI" >&2
       exit 1
     fi
-    echo "tarball-router: fingerprint saved: ${FINGERPRINT}"
+
+    echo "tarball-router: fingerprint-saved: ${fingerprint}"
+    echo "tarball-router: fingerprint-object=${fingerprint_object}"
   else
-    echo "tarball-router: fingerprint not saved, server branch differs from pipeline branch"
+    echo "tarball-router: fingerprint-skipped: server branch differs from pipeline branch"
   fi
 }
 
-write_source_marker() {
-  mkdir -p build/dist_tarball
-  printf '%s|%s/%s\n' "$1" "$OBJECT_DIR" "$NAME" > "$SOURCE_INFO_FILE"
+resolve_version() {
+  VERSION="${1:-${ONLYOFFICE_VERSION:-}}"
+
+  if [[ -z "$VERSION" ]]; then
+    echo "tarball-router: ERROR: OnlyOffice version is missing; set ONLYOFFICE_VERSION in release.env or provide an override." >&2
+    exit 1
+  fi
+
+  if [[ ! "$VERSION" =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
+    echo "tarball-router: ERROR: invalid OnlyOffice version: $VERSION" >&2
+    exit 1
+  fi
 }
 
 case "${1:-}" in
   prepare)
     MANUAL_COMPILE="${3:-false}"
     resolve_version "${4:-}"
-    SERVER_BRANCH="${5:-${CIRCLE_BRANCH:-}}"
+
+    SERVER_BRANCH="${5:-}"
+    SERVER_BRANCH="${SERVER_BRANCH:-${CIRCLE_BRANCH:-}}"
 
     if [[ "$MANUAL_COMPILE" == "true" ]]; then
-      echo "tarball-router: skipped, manual compile workflow handles compilation"
+      echo "tarball-router: skipped: manual compile workflow handles compilation"
       exit 0
     fi
 
-    init_oci_paths
-    FINGERPRINT="$(source_fingerprint)"
-    STORED="$(stored_fingerprint)"
+    : "${CIRCLE_BRANCH:?CIRCLE_BRANCH is empty; cannot select a tarball.}"
+    : "${OCI_PAR_URL:?OCI_PAR_URL is required to store and reuse the branch tarball}"
 
-    echo "tarball-router: branch=${CIRCLE_BRANCH} version=${VERSION} oci-path=${OBJECT_DIR}/"
-    echo "tarball-router: fingerprint current=${FINGERPRINT} oci=${STORED:-none}"
+    BASE="$(oci_folder_url "$VERSION")"
+    NAME="$(tarball_name "$VERSION")"
+    BRANCH_KEY="$(encode_branch "$CIRCLE_BRANCH")"
+    OBJECT_KEY="${OCI_ROOT_DIR}/${BRANCH_KEY}/${VERSION}/${NAME}"
+    SOURCE_INFO_FILE="build/dist_tarball/tarball-source.txt"
 
-    if [[ -n "$STORED" && "$STORED" == "$FINGERPRINT" ]] && reuse_oci_tarball; then
-      echo "tarball-router: decision=reuse, source unchanged"
-      write_source_marker "oci-reused"
+    FINGERPRINT="$(source_fingerprint "$VERSION")"
+    STORED="$(stored_fingerprint "$BASE" "$NAME")"
+
+    echo "tarball-router: branch=${CIRCLE_BRANCH} version=${VERSION}"
+    echo "tarball-router: oci-prefix=${OCI_ROOT_DIR}/${BRANCH_KEY}/${VERSION}/"
+    echo "tarball-router: fingerprint-current=${FINGERPRINT}"
+    echo "tarball-router: fingerprint-oci=${STORED:-none}"
+
+    if [[ -n "$STORED" && "$STORED" == "$FINGERPRINT" ]]; then
+      echo "tarball-router: source-status=unchanged; fingerprints match"
+
+      if reuse_oci_tarball "$BASE" "$NAME" "$OBJECT_KEY"; then
+        echo "tarball-router: decision=reuse"
+        printf 'oci-reused|%s\n' "$OBJECT_KEY" > "$SOURCE_INFO_FILE"
+      else
+        echo "tarball-router: decision=compile; OCI reuse failed"
+        compile_and_publish "$VERSION" "$SERVER_BRANCH" "$FINGERPRINT"
+        printf 'compiled-this-run|%s\n' "$OBJECT_KEY" > "$SOURCE_INFO_FILE"
+      fi
     else
+      echo "tarball-router: source-status=changed or no stored fingerprint"
       echo "tarball-router: decision=compile"
-      compile_and_publish
-      write_source_marker "compiled-this-run"
+      compile_and_publish "$VERSION" "$SERVER_BRANCH" "$FINGERPRINT"
+      printf 'compiled-this-run|%s\n' "$OBJECT_KEY" > "$SOURCE_INFO_FILE"
     fi
     ;;
 
   compile)
     resolve_version "${2:-}"
-    SERVER_BRANCH="${3:-${CIRCLE_BRANCH:-}}"
 
-    init_oci_paths
-    FINGERPRINT="$(source_fingerprint)"
+    SERVER_BRANCH="${3:-}"
+    SERVER_BRANCH="${SERVER_BRANCH:-${CIRCLE_BRANCH:-}}"
 
+    : "${CIRCLE_BRANCH:?CIRCLE_BRANCH is empty; cannot store the tarball.}"
+    : "${OCI_PAR_URL:?OCI_PAR_URL is required to store the branch tarball}"
+
+    FINGERPRINT="$(source_fingerprint "$VERSION")"
     echo "tarball-router: decision=forced-compile"
-    compile_and_publish
-    write_source_marker "compiled-this-run"
+    compile_and_publish "$VERSION" "$SERVER_BRANCH" "$FINGERPRINT"
+
+    NAME="$(tarball_name "$VERSION")"
+    BRANCH_KEY="$(encode_branch "$CIRCLE_BRANCH")"
+    OBJECT_KEY="${OCI_ROOT_DIR}/${BRANCH_KEY}/${VERSION}/${NAME}"
+    printf 'compiled-this-run|%s\n' "$OBJECT_KEY" \
+      > "build/dist_tarball/tarball-source.txt"
     ;;
 
   package)
     mapfile -t TARBALLS < <(
       find build/dist_tarball -maxdepth 1 -type f \
-        -name 'zimbra-onlyoffice-*.tar.gz' 2>/dev/null || true
+        -name 'zimbra-onlyoffice-*.tar.gz' -print 2>/dev/null || true
     )
 
     if [[ "${#TARBALLS[@]}" -gt 1 ]]; then
@@ -254,22 +306,38 @@ case "${1:-}" in
     fi
 
     SOURCE_TARBALL="${TARBALLS[0]}"
-    if [[ ! -f "${SOURCE_TARBALL}.sha256" ]]; then
+    test -f "${SOURCE_TARBALL}.sha256" || {
       echo "tarball-router: ERROR: tarball checksum is missing" >&2
       exit 1
-    fi
+    }
 
+    SOURCE_INFO_FILE="build/dist_tarball/tarball-source.txt"
     if [[ -f "$SOURCE_INFO_FILE" ]]; then
       IFS='|' read -r SOURCE_KIND SOURCE_DETAIL < "$SOURCE_INFO_FILE"
-      echo "tarball-router: tarball source=${SOURCE_KIND} ${SOURCE_DETAIL}"
+
+      case "$SOURCE_KIND" in
+        compiled-this-run)
+          echo "Using OnlyOffice tarball compiled in this CircleCI run: ${SOURCE_DETAIL}"
+          ;;
+        oci-reused)
+          echo "Using existing OnlyOffice tarball from OCI: ${SOURCE_DETAIL}"
+          ;;
+        *)
+          echo "Using OnlyOffice tarball; source marker is unrecognized."
+          ;;
+      esac
+    else
+      echo "Using OnlyOffice tarball; source marker was not found."
     fi
 
     LOCAL_DIR=".circleci-tarball-input"
     mkdir -p "$LOCAL_DIR"
-    cp "$SOURCE_TARBALL" "${SOURCE_TARBALL}.sha256" "$LOCAL_DIR/"
+    cp "$SOURCE_TARBALL" "$LOCAL_DIR/"
+    cp "${SOURCE_TARBALL}.sha256" "$LOCAL_DIR/"
 
-    echo "tarball-router: packaging ${LOCAL_DIR}/$(basename "$SOURCE_TARBALL")"
-    make -f Makefile.build ONLY_OFFICE_TARBALL="${LOCAL_DIR}/$(basename "$SOURCE_TARBALL")"
+    LOCAL_TARBALL="$LOCAL_DIR/$(basename "$SOURCE_TARBALL")"
+    echo "tarball-router: packaging: ${LOCAL_TARBALL}"
+    make -f Makefile.build ONLY_OFFICE_TARBALL="$LOCAL_TARBALL"
     ;;
 
   *)
