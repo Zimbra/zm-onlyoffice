@@ -44,11 +44,18 @@ jobs:
           name: Select and prepare OnlyOffice tarball
           no_output_timeout: 10h
           command: |
+            set -euo pipefail
+            mkdir -p build/dist_tarball
             bash .circleci/build-orchestration/circleci_tarball_router.sh prepare \
               "<< pipeline.git.base_revision >>" \
               "<< pipeline.parameters.compile_tarball >>" \
               "<< pipeline.parameters.override_version_tag >>" \
-              "<< pipeline.parameters.server_branch >>"
+              "<< pipeline.parameters.server_branch >>" \
+              2>&1 | tee build/dist_tarball/tarball-compilation.log
+
+      - store_artifacts:
+          path: build/dist_tarball
+          destination: onlyoffice-tarball
 
       - run:
           name: Checkout packaging dependencies
@@ -86,12 +93,17 @@ jobs:
           name: Build OnlyOffice tarball on OCI VM
           no_output_timeout: 10h
           command: |
+
+            set -euo pipefail
+            mkdir -p build/dist_tarball
             bash .circleci/build-orchestration/circleci_tarball_router.sh compile \
               "${ONLYOFFICE_VERSION_OVERRIDE}" \
-              "<< pipeline.parameters.server_branch >>"
+              "<< pipeline.parameters.server_branch >>" \
+              2>&1 | tee build/dist_tarball/tarball-compilation.log
 
       - store_artifacts:
           path: build/dist_tarball
+          destination: onlyoffice-tarball
 
       - persist_to_workspace:
           root: ..
@@ -237,7 +249,7 @@ jobs:
 
             bash ../zm-nexus/scripts/publish-packages-to-nexus.sh build/dist_flat
 
-  upload_pkgs_to_oci_s3:
+  upload_pkg_to_oci_s3:
     working_directory: ~/zm-onlyoffice
     docker:
       - image: cimg/python:3.10
@@ -437,6 +449,6 @@ workflows:
             - build_c9_non_develop
             - build_c8_non_develop
 
-      - upload_pkgs_to_oci_s3:
+      - upload_pkg_to_oci_s3:
           requires: [hold_s3_pkg_upload]
           context: [oracle]
