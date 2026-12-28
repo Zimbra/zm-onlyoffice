@@ -573,7 +573,8 @@ workflows:
           context:
             - docker-dev-registry
             - nexus-dev-artifactory
-            - onlyoffice-tarball
+            - oracle
+            - jenkins
 
   # Develop packaging workflow
   develop-workflow:
@@ -583,7 +584,8 @@ workflows:
           context:
             - docker-dev-registry
             - nexus-dev-artifactory
-            - onlyoffice-tarball
+            - oracle
+            - jenkins
 
       - build_u24:
           requires: [checkout]
@@ -629,7 +631,8 @@ workflows:
           context:
             - docker-dev-registry
             - nexus-dev-artifactory
-            - onlyoffice-tarball
+            - oracle
+            - jenkins
 
       - build_u24_non_develop:
           requires: [checkout]
