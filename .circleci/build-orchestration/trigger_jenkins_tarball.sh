@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Trigger the parameterized Jenkins tarball-compilation job and wait for it.
 # Required environment: JENKINS_URL, JENKINS_JOB_PATH, JENKINS_USER,
-# JENKINS_API_TOKEN, CIRCLE_BRANCH, CIRCLE_COMMIT, CIRCLE_BUILD_NUM.
+# JENKINS_API_TOKEN, CIRCLE_BRANCH, CIRCLE_SHA1 (or CIRCLE_COMMIT), CIRCLE_BUILD_NUM.
 # Usage: trigger_jenkins_tarball.sh VERSION SERVER_BRANCH
 
 VERSION="${1:?Usage: trigger_jenkins_tarball.sh VERSION SERVER_BRANCH}"
@@ -14,7 +14,8 @@ SERVER_BRANCH="${2:?Usage: trigger_jenkins_tarball.sh VERSION SERVER_BRANCH}"
 : "${JENKINS_USER:?JENKINS_USER is required}"
 : "${JENKINS_API_TOKEN:?JENKINS_API_TOKEN is required}"
 : "${CIRCLE_BRANCH:?CIRCLE_BRANCH is required}"
-: "${CIRCLE_COMMIT:?CIRCLE_COMMIT is required}"
+CIRCLE_COMMIT="${CIRCLE_COMMIT:-${CIRCLE_SHA1:-}}"
+: "${CIRCLE_COMMIT:?CIRCLE_SHA1 (CircleCI commit hash) is required}"
 : "${CIRCLE_BUILD_NUM:?CIRCLE_BUILD_NUM is required}"
 
 JENKINS_URL="${JENKINS_URL%/}"
