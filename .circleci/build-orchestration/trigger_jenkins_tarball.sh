@@ -20,6 +20,7 @@ CIRCLE_COMMIT="${CIRCLE_COMMIT:-${CIRCLE_SHA1:-}}"
 
 JENKINS_URL="${JENKINS_URL%/}"
 JENKINS_JOB_PATH="${JENKINS_JOB_PATH#/}"
+JENKINS_JOB_PATH="${JENKINS_JOB_PATH%/}"
 WAIT_TIMEOUT="${JENKINS_WAIT_TIMEOUT_SECONDS:-32400}"
 POLL_INTERVAL="${JENKINS_POLL_INTERVAL_SECONDS:-30}"
 TMP_DIR="$(mktemp -d)"
@@ -27,10 +28,11 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 AUTH=(-u "${JENKINS_USER}:${JENKINS_API_TOKEN}")
 QUEUE_HEADERS="${TMP_DIR}/queue.headers"
+QUEUE_BODY="${TMP_DIR}/queue.body"
 QUEUE_URL_FILE="${TMP_DIR}/queue.url"
 
 echo "jenkins-trigger: requesting build for version=${VERSION} branch=${CIRCLE_BRANCH}"
-HTTP_CODE="$(curl --silent --show-error --output /dev/null --dump-header "$QUEUE_HEADERS" \
+HTTP_CODE="$(curl --silent --show-error --output "$QUEUE_BODY" --dump-header "$QUEUE_HEADERS" \
   --write-out '%{http_code}' "${AUTH[@]}" --request POST \
   --data-urlencode "ONLYOFFICE_VERSION=${VERSION}" \
   --data-urlencode "SERVER_BRANCH=${SERVER_BRANCH}" \
@@ -41,6 +43,10 @@ HTTP_CODE="$(curl --silent --show-error --output /dev/null --dump-header "$QUEUE
 
 if [[ "$HTTP_CODE" != 201 && "$HTTP_CODE" != 202 && "$HTTP_CODE" != 302 ]]; then
   echo "jenkins-trigger: ERROR: Jenkins trigger returned HTTP ${HTTP_CODE}" >&2
+  if [[ -s "$QUEUE_BODY" ]]; then
+    echo "jenkins-trigger: Jenkins response (first 40 lines):" >&2
+    sed -n '1,40p' "$QUEUE_BODY" >&2
+  fi
   exit 1
 fi
 
