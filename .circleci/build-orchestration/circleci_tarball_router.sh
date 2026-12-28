@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 if [[ -f release.env ]]; then
@@ -36,9 +36,9 @@ needs_new_tarball() {
 
     Makefile.build|pkg-build.pl|\
     scripts/preinst.sh|scripts/postinst.sh|\
-    scripts/circleci_tarball_router.sh|\
-    scripts/compile_onlyoffice_on_oci_vm.sh|\
-    scripts/build_onlyoffice_tarball.sh|\
+    .circleci/build-orchestration/circleci_tarball_router.sh|\
+    .circleci/build-orchestration/trigger_jenkins_tarball.sh|\
+    .circleci/build-orchestration/build_onlyoffice_tarball.sh|\
     bin/zmonlyofficeconfig|\
     bin/createdb.sql|bin/jq|bin/process_id.json|\
     .circleci/*|.github/*|.gitignore|.travis.yml|\
@@ -183,7 +183,7 @@ compile_and_publish() {
   rm -rf build/dist_tarball
 
   echo "tarball-router: requesting Jenkins compilation: version=${version} server_branch=${server_branch}"
-  bash scripts/trigger_jenkins_tarball.sh "$version" "$server_branch"
+  bash .circleci/build-orchestration/trigger_jenkins_tarball.sh "$version" "$server_branch"
 
   # Jenkins publishes both files to the same OCI path. Download and verify
   # them here before allowing CircleCI packaging to continue.
