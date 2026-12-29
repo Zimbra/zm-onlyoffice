@@ -83,22 +83,39 @@ jobs:
     executor:
       name: base
       os: ubuntu-22.04
+      size: large
     environment:
       ONLYOFFICE_VERSION_OVERRIDE: "<< pipeline.parameters.override_version_tag >>"
     steps:
       - attach_workspace:
           at: ..
 
+      - setup_remote_docker
+
       - run:
-          name: Build OnlyOffice tarball on OCI VM
+          name: Install Docker CLI
+          command: |
+            set -euo pipefail
+            if ! command -v docker >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io
+            fi
+            docker version
+
+      - run:
+          name: Build OnlyOffice tarball on CircleCI Large
           no_output_timeout: 10h
           command: |
-
             set -euo pipefail
             mkdir -p build/dist_tarball
-            bash .circleci/build-orchestration/circleci_tarball_router.sh compile \
-              "${ONLYOFFICE_VERSION_OVERRIDE}" \
-              "<< pipeline.parameters.server_branch >>" \
+    
+            SERVER_BRANCH="<< pipeline.parameters.server_branch >>"
+            if [[ -z "$SERVER_BRANCH" ]]; then
+              SERVER_BRANCH="$CIRCLE_BRANCH"
+            fi
+    
+            bash .circleci/build-orchestration/build_onlyoffice_tarball.sh \
+              "$ONLYOFFICE_VERSION_OVERRIDE" u14 linux_64 "$SERVER_BRANCH" \
               2>&1 | tee build/dist_tarball/tarball-compilation.log
 
       - store_artifacts:
