@@ -62,13 +62,76 @@ IMAGE_NAME="zimbra-onlyoffice-builder:${VERSION#v}"
 CONTAINER_NAME="zimbra-onlyoffice-build-${CIRCLE_BUILD_NUM:-$$}"
 HEARTBEAT_PID=""
 
+# Disk metrics for a local OCI VM run.
+DISK_MONITOR_PID=""
+DISK_METRICS_FILE="${BUILD_DIR}/disk-usage.tsv"
+DISK_PATHS=("$BUILD_DIR" "$REPO_DIR")
+
+if [[ -z "${DOCKER_HOST:-}" || "${DOCKER_HOST:-}" == unix://* ]]; then
+  DOCKER_ROOT="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
+  if [[ -n "$DOCKER_ROOT" && -d "$DOCKER_ROOT" ]]; then
+    DISK_PATHS+=("$DOCKER_ROOT")
+  fi
+fi
+
+record_disk_usage() {
+  df -Pk "${DISK_PATHS[@]}" 2>/dev/null |
+    awk -v ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+      NR > 1 && !seen[$1]++ {
+        print ts, $1, $2, $3, $4
+      }
+    ' | tee -a "$DISK_METRICS_FILE" || true
+}
+
+disk_monitor() {
+  while true; do
+    sleep 60
+    record_disk_usage
+  done
+}
+
+stop_disk_monitor() {
+  if [[ -n "$DISK_MONITOR_PID" ]]; then
+    kill "$DISK_MONITOR_PID" 2>/dev/null || true
+    wait "$DISK_MONITOR_PID" 2>/dev/null || true
+  fi
+  record_disk_usage
+  echo "=== Peak disk usage summary ==="
+  if [[ -f "$DISK_METRICS_FILE" ]]; then
+    awk '
+      !seen[$2]++ {
+        start[$2] = $5
+        minimum[$2] = $5
+      }
+      $5 < minimum[$2] {
+        minimum[$2] = $5
+      }
+      END {
+        for (fs in start) {
+          printf "Filesystem: %s\n", fs
+          printf "Start free: %.2f GiB\n", start[fs]/1048576
+          printf "Minimum free: %.2f GiB\n", minimum[fs]/1048576
+          printf "Peak additional usage: %.2f GiB\n", (start[fs]-minimum[fs])/1048576
+        }
+      }
+    ' "$DISK_METRICS_FILE"
+  fi
+}
+
+
 cleanup() {
+  stop_disk_monitor || true
   [[ -n "$HEARTBEAT_PID" ]] && kill "$HEARTBEAT_PID" 2>/dev/null || true
   docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
   docker image rm "$IMAGE_NAME" >/dev/null 2>&1 || true
   rm -rf "$BUILD_DIR"
 }
 trap cleanup EXIT
+
+echo "=== Initial disk usage ==="
+record_disk_usage
+disk_monitor &
+DISK_MONITOR_PID=$!
 
 if [[ ! -d "${REPO_DIR}/bin" ]]; then
   echo "onlyoffice-build: ERROR: bin/ not found, run from the zm-onlyoffice repository" >&2
