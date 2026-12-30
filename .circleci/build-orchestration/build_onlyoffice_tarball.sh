@@ -293,9 +293,19 @@ fi
 heartbeat() {
   while true; do
     sleep 300
+
     echo "onlyoffice-build: still compiling at $(date +'%H:%M:%S')"
     [[ -s "$PHASE_FILE" ]] && echo "onlyoffice-build: last phase: $(tail -n 1 "$PHASE_FILE")"
     [[ -s "$SOURCE_FILE" ]] && echo "onlyoffice-build: last source: $(tail -n 1 "$SOURCE_FILE")"
+
+    echo "=== Filesystem usage ==="
+    df -h "$BUILD_DIR" "$REPO_DIR" || true
+
+    echo "=== Temporary build usage ==="
+    du -sh "$BUILD_DIR" || true
+
+    echo "=== Docker usage ==="
+    docker system df || true
   done
 }
 heartbeat &
