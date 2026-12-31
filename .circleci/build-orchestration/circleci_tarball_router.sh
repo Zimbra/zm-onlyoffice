@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Usage
-#   circleci_tarball_router.sh prepare <base_rev> <manual_compile> <version> <server_branch>
+#   circleci_tarball_router.sh prepare <base_rev> <force_compile> <version> <server_branch>
 #   circleci_tarball_router.sh compile <version> <server_branch>
 #   circleci_tarball_router.sh package
 
@@ -53,51 +53,48 @@ init_oci_paths() {
   BASE="${OCI_PAR_URL%/}/${OBJECT_DIR}"
 }
 
+# A completed HTTP request returns its status. Transport failures return nonzero.
 http_download() {
-  local code
-
-  code="$(curl --silent "${CURL_RETRY[@]}" \
-    --location --path-as-is \
-    --output "$2" \
-    --write-out '%{http_code}' \
-    "$1" 2>/dev/null || true)"
-
-  printf '%s' "${code:-000}"
+  curl --silent "${CURL_RETRY[@]}" --location --path-as-is \
+    --output "$2" --write-out '%{http_code}' "$1" 2>/dev/null
 }
 
-# Download the existing tarball.
-# This function never starts compilation.
+# Return 44 only for a missing tarball. Other errors must stop the build.
 reuse_oci_tarball() {
   local tarball="${OUTPUT_DIR}/${NAME}"
   local checksum="${tarball}.sha256"
-  local tarball_code checksum_code
+  local code
 
-  mkdir -p "$OUTPUT_DIR"
-
-  tarball_code="$(http_download "${BASE}/${NAME}" "$tarball")"
-
-  if [[ "$tarball_code" != "200" ]]; then
+  mkdir -p "$OUTPUT_DIR" || return 1
+  if ! code="$(http_download "${BASE}/${NAME}" "$tarball")"; then
     rm -f "$tarball"
-    echo "tarball-router: ERROR: existing tarball download failed (HTTP ${tarball_code})" >&2
-    echo "tarball-router: Expected object: ${OBJECT_DIR}/${NAME}" >&2
-    echo "tarball-router: Set compile_tarball=true to create a new tarball." >&2
+    echo "tarball-router: ERROR: tarball request failed" >&2
     return 1
   fi
-
-  checksum_code="$(http_download "${BASE}/${NAME}.sha256" "$checksum")"
-
-  if [[ "$checksum_code" != "200" ]]; then
+  if [[ "$code" == "404" ]]; then
+    rm -f "$tarball"
+    return 44
+  fi
+  if [[ "$code" != "200" ]]; then
+    rm -f "$tarball"
+    echo "tarball-router: ERROR: tarball download HTTP ${code}" >&2
+    return 1
+  fi
+  if ! code="$(http_download "${BASE}/${NAME}.sha256" "$checksum")"; then
     rm -f "$tarball" "$checksum"
-    echo "tarball-router: ERROR: checksum download failed (HTTP ${checksum_code})" >&2
+    echo "tarball-router: ERROR: checksum request failed" >&2
     return 1
   fi
-
+  if [[ "$code" != "200" ]]; then
+    rm -f "$tarball" "$checksum"
+    echo "tarball-router: ERROR: checksum download HTTP ${code}" >&2
+    return 1
+  fi
   if ! (cd "$OUTPUT_DIR" && sha256sum -c "${NAME}.sha256"); then
     rm -f "$tarball" "$checksum"
     echo "tarball-router: ERROR: checksum mismatch" >&2
     return 1
   fi
-
   echo "tarball-router: existing tarball downloaded and verified"
 }
 
@@ -220,23 +217,37 @@ compile_and_publish() {
 case "${1:-}" in
 
   prepare)
-    MANUAL_COMPILE="${3:-false}"
-
+    FORCE_COMPILE="${3:-false}"
     resolve_version "${4:-}"
     SERVER_BRANCH="${5:-${CIRCLE_BRANCH:-}}"
-
-    if [[ "$MANUAL_COMPILE" != "false" ]]; then
-      echo "tarball-router: ERROR: use the compile command for a new build" >&2
-      exit 1
-    fi
-
     init_oci_paths
 
-    echo "tarball-router: decision=download-existing"
-    echo "tarball-router: branch=${CIRCLE_BRANCH} version=${VERSION}"
-
-    reuse_oci_tarball
-    write_source_marker "oci-reused"
+    case "$FORCE_COMPILE" in
+      true)
+        echo "tarball-router: decision=forced-compile"
+        compile_and_publish
+        ;;
+      false)
+        echo "tarball-router: checking ${OBJECT_DIR}/${NAME}"
+        if reuse_oci_tarball; then
+          echo "tarball-router: decision=reuse"
+          write_source_marker "oci-reused"
+        else
+          status=$?
+          if [[ "$status" -eq 44 ]]; then
+            echo "tarball-router: decision=compile, tarball not found"
+            compile_and_publish
+          else
+            echo "tarball-router: ERROR: unable to reuse tarball" >&2
+            exit "$status"
+          fi
+        fi
+        ;;
+      *)
+        echo "tarball-router: ERROR: expected true or false" >&2
+        exit 2
+        ;;
+    esac
     ;;
 
   compile)
