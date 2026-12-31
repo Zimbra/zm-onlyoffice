@@ -49,7 +49,6 @@ for var in GITHUB_ACCESS_TOKEN OCI_API_PRIVATE_KEY_PEM OCI_SSH_PRIVATE_KEY \
 done
 
 if ! command -v terraform >/dev/null 2>&1; then
-  echo "onlyoffice-vm: installing terraform ${TERRAFORM_VERSION}"
 
   if ! command -v curl >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
     sudo apt-get update
@@ -124,7 +123,6 @@ fi
 
 export TF_VAR_private_key_path="$OCI_KEY_FILE"
 
-echo "onlyoffice-vm: cloning terraform module, branch=${TF_REPO_BRANCH}"
 git clone --depth 1 --branch "$TF_REPO_BRANCH" \
   "https://${GITHUB_ACCESS_TOKEN}:@github.com/Zimbra/zm-terraform-poc.git" "$TF_REPO_DIR"
 
@@ -154,46 +152,61 @@ SSH_OPTS=(
 SSH=(ssh "${SSH_OPTS[@]}" "ubuntu@${VM_IP}")
 SCP=(scp "${SSH_OPTS[@]}")
 
-echo "onlyoffice-vm: waiting for cloud-init and docker"
-ready=false
-for attempt in $(seq 1 60); do
-  if "${SSH[@]}" 'cloud-init status --wait >/dev/null 2>&1 && docker info >/dev/null 2>&1'; then
-    ready=true
-    break
+wait_for_vm() {
+  echo "onlyoffice-vm: waiting for cloud-init and docker"
+  ready=false
+  for ((attempt = 1; attempt <= 60; attempt++)); do
+    if "${SSH[@]}" 'cloud-init status --wait >/dev/null 2>&1 && docker info >/dev/null 2>&1'; then
+      ready=true
+      break
+    fi
+    if (( attempt % 5 == 0 )); then
+      echo "onlyoffice-vm: waiting for VM (${attempt}/60)"
+    fi
+    sleep 20
+  done
+
+  if [[ "$ready" != true ]]; then
+    echo "onlyoffice-vm: ERROR: VM was not ready within 20 minutes" >&2
+    exit 1
   fi
-  echo "onlyoffice-vm: VM not ready yet (${attempt}/60)"
-  sleep 20
-done
+}
 
-if [[ "$ready" != true ]]; then
-  echo "onlyoffice-vm: ERROR: VM was not ready within 20 minutes" >&2
-  exit 1
-fi
+wait_for_vm
 
-echo "onlyoffice-vm: copying source to the VM"
-tar -czf "${SSH_DIR}/zm-onlyoffice.tar.gz" \
-  --exclude='./build' \
-  --exclude='./node_modules' \
-  --exclude='./.circleci-tarball-input' \
-  -C "$REPO_DIR" .
+copy_source() {
+  tar -czf "${SSH_DIR}/zm-onlyoffice.tar.gz" \
+    --exclude='./build' \
+    --exclude='./node_modules' \
+    --exclude='./.circleci-tarball-input' \
+    -C "$REPO_DIR" .
 
-"${SSH[@]}" "mkdir -p '${REMOTE_DIR}'"
-"${SCP[@]}" "${SSH_DIR}/zm-onlyoffice.tar.gz" "ubuntu@${VM_IP}:${REMOTE_DIR}/source.tar.gz"
-"${SSH[@]}" "tar -xzf '${REMOTE_DIR}/source.tar.gz' -C '${REMOTE_DIR}' \
-  && cd '${REMOTE_DIR}' && git init -q && git add -A"
+  "${SSH[@]}" "mkdir -p '${REMOTE_DIR}'"
+  "${SCP[@]}" "${SSH_DIR}/zm-onlyoffice.tar.gz" "ubuntu@${VM_IP}:${REMOTE_DIR}/source.tar.gz"
+  "${SSH[@]}" "tar -xzf '${REMOTE_DIR}/source.tar.gz' -C '${REMOTE_DIR}' \
+    && cd '${REMOTE_DIR}' && git init -q && git add -A"
+}
 
-echo "onlyoffice-vm: compiling on the VM"
-printf -v REMOTE_OCI_PAR_URL '%q' "$OCI_PAR_URL"
-printf -v REMOTE_CIRCLE_BRANCH '%q' "$CIRCLE_BRANCH"
-"${SSH[@]}" "cd '${REMOTE_DIR}' \
-  && OCI_PAR_URL=${REMOTE_OCI_PAR_URL} \
-     CIRCLE_BRANCH=${REMOTE_CIRCLE_BRANCH} \
-     CIRCLE_BUILD_NUM='${BUILD_ID}' \
-     bash .circleci/build-orchestration/build_onlyoffice_tarball.sh '${VERSION}' u14 linux_64 '${SERVER_BRANCH}'"
+copy_source
 
-mkdir -p "${REPO_DIR}/build/dist_tarball"
-for file in "zimbra-onlyoffice-${VERSION}.tar.gz" "zimbra-onlyoffice-${VERSION}.tar.gz.sha256"; do
-  "${SCP[@]}" "ubuntu@${VM_IP}:${REMOTE_DIR}/build/dist_tarball/${file}" "${REPO_DIR}/build/dist_tarball/"
-done
+compile_on_vm() {
+  echo "onlyoffice-vm: compiling on the VM"
+  printf -v REMOTE_OCI_PAR_URL '%q' "$OCI_PAR_URL"
+  printf -v REMOTE_CIRCLE_BRANCH '%q' "$CIRCLE_BRANCH"
+  "${SSH[@]}" "cd '${REMOTE_DIR}' \
+    && OCI_PAR_URL=${REMOTE_OCI_PAR_URL} \
+       CIRCLE_BRANCH=${REMOTE_CIRCLE_BRANCH} \
+       CIRCLE_BUILD_NUM='${BUILD_ID}' \
+       bash .circleci/build-orchestration/build_onlyoffice_tarball.sh '${VERSION}' u14 linux_64 '${SERVER_BRANCH}'"
+}
 
-echo "onlyoffice-vm: tarball and checksum copied back"
+compile_on_vm
+
+copy_artifacts() {
+  mkdir -p "${REPO_DIR}/build/dist_tarball"
+  for file in "zimbra-onlyoffice-${VERSION}.tar.gz" "zimbra-onlyoffice-${VERSION}.tar.gz.sha256"; do
+    "${SCP[@]}" "ubuntu@${VM_IP}:${REMOTE_DIR}/build/dist_tarball/${file}" "${REPO_DIR}/build/dist_tarball/"
+  done
+}
+
+copy_artifacts
