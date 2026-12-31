@@ -95,7 +95,6 @@ reuse_oci_tarball() {
     echo "tarball-router: ERROR: checksum mismatch" >&2
     return 1
   fi
-  echo "tarball-router: existing tarball downloaded and verified"
 }
 
 upload_file() {
@@ -182,8 +181,7 @@ source_fingerprint() {
 compile_and_publish() {
   local file
 
-  echo "tarball-router: compiling version=${VERSION}"
-  echo "tarball-router: server_branch=${SERVER_BRANCH}"
+  echo "tarball-router: compiling version=${VERSION} server_branch=${SERVER_BRANCH}"
 
   mkdir -p "$OUTPUT_DIR"
 
@@ -208,7 +206,6 @@ compile_and_publish() {
     local fingerprint
     fingerprint="$(source_fingerprint)"
     put_text "${BASE}/${FP_NAME}" "$fingerprint"
-    echo "tarball-router: fingerprint saved"
   fi
 
   write_source_marker "compiled-this-run"
@@ -228,19 +225,17 @@ case "${1:-}" in
         compile_and_publish
         ;;
       false)
-        echo "tarball-router: checking ${OBJECT_DIR}/${NAME}"
         if reuse_oci_tarball; then
           echo "tarball-router: decision=reuse"
           write_source_marker "oci-reused"
         else
           status=$?
-          if [[ "$status" -eq 44 ]]; then
-            echo "tarball-router: decision=compile, tarball not found"
-            compile_and_publish
-          else
+          if [[ "$status" -ne 44 ]]; then
             echo "tarball-router: ERROR: unable to reuse tarball" >&2
             exit "$status"
           fi
+          echo "tarball-router: decision=compile, tarball not found"
+          compile_and_publish
         fi
         ;;
       *)
