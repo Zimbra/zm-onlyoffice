@@ -53,43 +53,48 @@ init_oci_paths() {
   BASE="${OCI_PAR_URL%/}/${OBJECT_DIR}"
 }
 
-# A completed HTTP request returns its status. Transport failures return nonzero.
 http_download() {
   curl --silent "${CURL_RETRY[@]}" --location --path-as-is \
     --output "$2" --write-out '%{http_code}' "$1" 2>/dev/null
 }
 
-# Return 44 only for a missing tarball. Other errors must stop the build.
+# Return 44 only when the tarball is missing.
 reuse_oci_tarball() {
   local tarball="${OUTPUT_DIR}/${NAME}"
   local checksum="${tarball}.sha256"
   local code
 
   mkdir -p "$OUTPUT_DIR" || return 1
+
   if ! code="$(http_download "${BASE}/${NAME}" "$tarball")"; then
     rm -f "$tarball"
     echo "tarball-router: ERROR: tarball request failed" >&2
     return 1
   fi
+
   if [[ "$code" == "404" ]]; then
     rm -f "$tarball"
     return 44
   fi
+
   if [[ "$code" != "200" ]]; then
     rm -f "$tarball"
     echo "tarball-router: ERROR: tarball download HTTP ${code}" >&2
     return 1
   fi
+
   if ! code="$(http_download "${BASE}/${NAME}.sha256" "$checksum")"; then
     rm -f "$tarball" "$checksum"
     echo "tarball-router: ERROR: checksum request failed" >&2
     return 1
   fi
+
   if [[ "$code" != "200" ]]; then
     rm -f "$tarball" "$checksum"
     echo "tarball-router: ERROR: checksum download HTTP ${code}" >&2
     return 1
   fi
+
   if ! (cd "$OUTPUT_DIR" && sha256sum -c "${NAME}.sha256"); then
     rm -f "$tarball" "$checksum"
     echo "tarball-router: ERROR: checksum mismatch" >&2
@@ -106,7 +111,7 @@ upload_file() {
 
 put_text() {
   local tmp rc=0
-  tmp="$(mktemp)"
+  tmp="$(mktemp)" || return 1
 
   printf '%s\n' "$2" > "$tmp"
 
@@ -125,8 +130,7 @@ write_source_marker() {
     "$1" "$OBJECT_DIR" "$NAME" > "$SOURCE_INFO_FILE"
 }
 
-# Preserve source fingerprint information for compiled tarballs.
-# Fingerprint changes never trigger compilation automatically.
+# Only changes that affect the tarball should trigger compilation.
 needs_new_tarball() {
   case "$1" in
     Makefile|Gruntfile.js|package.json|npm-shrinkwrap.json|\
@@ -159,6 +163,7 @@ needs_new_tarball() {
   esac
 }
 
+# Generate a fingerprint from tracked, build-relevant source files.
 source_fingerprint() {
   local entry meta path
 
@@ -166,20 +171,66 @@ source_fingerprint() {
     printf 'onlyoffice=%s target=%s arch=%s\n' \
       "$VERSION" "$TARGET_OS" "$ARCH"
 
-    while IFS= read -r -d '' entry; do
+    git ls-files -s -z | while IFS= read -r -d '' entry; do
       meta="${entry%%$'\t'*}"
       path="${entry#*$'\t'}"
 
       if needs_new_tarball "$path"; then
         printf '%s\t%s\n' "$meta" "$path"
       fi
-    done < <(git ls-files -s -z)
+    done
   } | sha256sum | awk '{print $1}'
 }
 
-# Compilation is called only from the explicit compile command.
+# Return 0 for a match, 44 for missing, 45 for changed.
+# Other errors must stop the build.
+check_source_fingerprint() {
+  local current stored tmp code
+  current="$(source_fingerprint)" || return 1
+
+  tmp="$(mktemp)" || return 1
+
+  if ! code="$(http_download "${BASE}/${FP_NAME}" "$tmp")"; then
+    rm -f "$tmp"
+    echo "tarball-router: ERROR: fingerprint request failed" >&2
+    return 1
+  fi
+
+  if [[ "$code" == "404" ]]; then
+    rm -f "$tmp"
+    return 44
+  fi
+
+  if [[ "$code" != "200" ]]; then
+    rm -f "$tmp"
+    echo "tarball-router: ERROR: fingerprint download HTTP ${code}" >&2
+    return 1
+  fi
+
+  stored="$(cat "$tmp")"
+  rm -f "$tmp"
+
+  if [[ "$current" != "$stored" ]]; then
+    return 45
+  fi
+
+  return 0
+}
+
 compile_and_publish() {
-  local file
+  local file fingerprint
+
+  # The local checkout represents the selected server branch only
+  # when SERVER_BRANCH and CIRCLE_BRANCH are the same.
+  if [[ "$SERVER_BRANCH" == "$CIRCLE_BRANCH" ]]; then
+    fingerprint="$(source_fingerprint)"
+  else
+    fingerprint="untracked"
+  fi
+
+  # Mark the artifact as incomplete before compilation.
+  # This prevents reuse of an old fingerprint after a failed build.
+  put_text "${BASE}/${FP_NAME}" "building"
 
   echo "tarball-router: compiling version=${VERSION} server_branch=${SERVER_BRANCH}"
 
@@ -200,49 +251,78 @@ compile_and_publish() {
   upload_file "$NAME"
   upload_file "${NAME}.sha256"
 
-  echo "tarball-router: tarball uploaded to ${OBJECT_DIR}"
+  put_text "${BASE}/${FP_NAME}" "$fingerprint"
 
-  if [[ "$SERVER_BRANCH" == "$CIRCLE_BRANCH" ]]; then
-    local fingerprint
-    fingerprint="$(source_fingerprint)"
-    put_text "${BASE}/${FP_NAME}" "$fingerprint"
-  fi
+  echo "tarball-router: tarball uploaded to ${OBJECT_DIR}"
 
   write_source_marker "compiled-this-run"
 }
 
-case "${1:-}" in
+prepare_tarball() {
+  local status
 
+  if [[ "$FORCE_COMPILE" == "true" ]]; then
+    echo "tarball-router: decision=forced-compile"
+    compile_and_publish
+    return
+  fi
+
+  if [[ "$FORCE_COMPILE" != "false" ]]; then
+    echo "tarball-router: ERROR: expected true or false" >&2
+    exit 2
+  fi
+
+  # A different server branch cannot be compared with the local
+  # checkout, so compile instead of reusing an unverified tarball.
+  if [[ "$SERVER_BRANCH" != "$CIRCLE_BRANCH" ]]; then
+    echo "tarball-router: decision=compile, server branch differs"
+    compile_and_publish
+    return
+  fi
+
+  if check_source_fingerprint; then
+    if reuse_oci_tarball; then
+      echo "tarball-router: decision=reuse"
+      write_source_marker "oci-reused"
+      return
+    else
+      status=$?
+
+      if [[ "$status" -ne 44 ]]; then
+        echo "tarball-router: ERROR: unable to reuse tarball" >&2
+        exit "$status"
+      fi
+
+      echo "tarball-router: decision=compile, tarball missing"
+    fi
+  else
+    status=$?
+
+    case "$status" in
+      44)
+        echo "tarball-router: decision=compile, fingerprint missing"
+        ;;
+      45)
+        echo "tarball-router: decision=compile, source changed"
+        ;;
+      *)
+        echo "tarball-router: ERROR: fingerprint comparison failed" >&2
+        exit "$status"
+        ;;
+    esac
+  fi
+
+  compile_and_publish
+}
+
+case "${1:-}" in
   prepare)
     FORCE_COMPILE="${3:-false}"
     resolve_version "${4:-}"
     SERVER_BRANCH="${5:-${CIRCLE_BRANCH:-}}"
-    init_oci_paths
 
-    case "$FORCE_COMPILE" in
-      true)
-        echo "tarball-router: decision=forced-compile"
-        compile_and_publish
-        ;;
-      false)
-        if reuse_oci_tarball; then
-          echo "tarball-router: decision=reuse"
-          write_source_marker "oci-reused"
-        else
-          status=$?
-          if [[ "$status" -ne 44 ]]; then
-            echo "tarball-router: ERROR: unable to reuse tarball" >&2
-            exit "$status"
-          fi
-          echo "tarball-router: decision=compile, tarball not found"
-          compile_and_publish
-        fi
-        ;;
-      *)
-        echo "tarball-router: ERROR: expected true or false" >&2
-        exit 2
-        ;;
-    esac
+    init_oci_paths
+    prepare_tarball
     ;;
 
   compile)
