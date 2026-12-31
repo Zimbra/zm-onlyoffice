@@ -4,7 +4,7 @@ parameters:
   compile_tarball:
     type: boolean
     default: false
-    description: "Compile a new OnlyOffice tarball on OCI."
+    description: "Force a new build when true; otherwise reuse or build if missing."
 
   override_version_tag:
     type: string
@@ -72,86 +72,38 @@ jobs:
             - zm-nexus
 
   # -------------------------------------------------
-  # Compile a new tarball..
-  # Runs only when compile_tarball is true
+  # Automatically reuse or compile a tarball
   # --------------------------------------------------
 
-  compile_onlyoffice_tarball:
+  prepare_onlyoffice_tarball:
     working_directory: ~/zm-onlyoffice
-
     executor:
       name: base
       os: ubuntu-22.04
-
     environment:
+      FORCE_COMPILE: "<< pipeline.parameters.compile_tarball >>"
       ONLYOFFICE_VERSION_OVERRIDE: "<< pipeline.parameters.override_version_tag >>"
-
+      SERVER_BRANCH_OVERRIDE: "<< pipeline.parameters.server_branch >>"
     steps:
       - attach_workspace:
           at: ..
-
       - run:
-          name: Compile OnlyOffice tarball on OCI VM
+          name: Reuse or compile OnlyOffice tarball
           no_output_timeout: 10h
           command: |
             set -euo pipefail
-
-            bash .circleci/build-orchestration/circleci_tarball_router.sh compile \
-              "${ONLYOFFICE_VERSION_OVERRIDE}" \
-              "<< pipeline.parameters.server_branch >>"
-            
-      - store_artifacts:
-          path: build/dist_tarball
-          destination: onlyoffice-compiled-tarball
-
-      - persist_to_workspace:
-          root: ..
-          paths:
-            - zm-onlyoffice/build/dist_tarball
-
-  # --------------------------------------------------
-  # Download the existing tarball from OCI-s3
-  # Runs only when compile_tarball is false
-  # --------------------------------------------------
-
-  fetch_onlyoffice_tarball:
-    working_directory: ~/zm-onlyoffice
-
-    executor:
-      name: base
-      os: ubuntu-22.04
-
-    steps:
-      - attach_workspace:
-          at: ..
-
-      - run:
-          name: Download existing OnlyOffice tarball
-          no_output_timeout: 30m
-          command: |
-            set -euo pipefail
-
-            mkdir -p build/dist_tarball
-
             bash .circleci/build-orchestration/circleci_tarball_router.sh prepare \
               "<< pipeline.git.base_revision >>" \
-              "false" \
-              "<< pipeline.parameters.override_version_tag >>" \
-              "<< pipeline.parameters.server_branch >>" \
-              2>&1 | tee build/dist_tarball/tarball-download.log
-
+              "$FORCE_COMPILE" \
+              "$ONLYOFFICE_VERSION_OVERRIDE" \
+              "$SERVER_BRANCH_OVERRIDE"
       - store_artifacts:
           path: build/dist_tarball
-          destination: onlyoffice-existing-tarball
-
+          destination: onlyoffice-tarball
       - persist_to_workspace:
           root: ..
           paths:
             - zm-onlyoffice/build/dist_tarball
-
-  # --------------------------------------------------
-  # Package creation
-  # --------------------------------------------------
 
   package:
     parameters:
@@ -403,180 +355,12 @@ workflows:
   version: 2
 
   # ------------------------------------------------
-  # 1. Compile new tarball - develop branch
-  # ------------------------------------------------
-
-  compile-develop-workflow:
-    when:
-      and:
-        - << pipeline.parameters.compile_tarball >>
-        - equal: [<< pipeline.git.branch >>, "develop"]
-
-    jobs:
-      - checkout:
-          context:
-            - docker-dev-registry
-            - nexus-dev-artifactory
-
-      - compile_onlyoffice_tarball:
-          requires:
-            - checkout
-          context:
-            - docker-dev-registry
-            - nexus-dev-artifactory
-            - oracle
-            - onlyoffice-compile-oci
-
-      - package:
-          name: build_u24
-          os: ubuntu-24.04
-          platform: u24
-          release: "~develop-snapshot"
-          compare_bin_files: true
-          use_compiled_tarball: "true"
-          requires: [compile_onlyoffice_tarball]
-          context: [docker-dev-registry]
-
-      - package:
-          name: build_u22
-          os: ubuntu-22.04
-          platform: u22
-          release: "~develop-snapshot"
-          compare_bin_files: true
-          use_compiled_tarball: "true"
-          requires: [compile_onlyoffice_tarball]
-          context: [docker-dev-registry]
-
-      - package:
-          name: build_u20
-          os: ubuntu-20.04
-          platform: u20
-          release: "~develop-snapshot"
-          compare_bin_files: true
-          use_compiled_tarball: "true"
-          requires: [compile_onlyoffice_tarball]
-          context: [docker-dev-registry]
-
-      - package:
-          name: build_c9
-          os: centos-9
-          platform: c9
-          release: "_develop_snapshot"
-          use_compiled_tarball: "true"
-          requires: [compile_onlyoffice_tarball]
-          context: [docker-dev-registry]
-
-      - package:
-          name: build_c8
-          os: centos-8
-          platform: c8
-          release: "_develop_snapshot"
-          use_compiled_tarball: "true"
-          requires: [compile_onlyoffice_tarball]
-          context: [docker-dev-registry]
-
-      - hold_nexus_push:
-          type: approval
-          requires:
-            - build_u24
-            - build_u22
-            - build_u20
-            - build_c9
-            - build_c8
-
-      - publish_packages:
-          requires: [hold_nexus_push]
-          context:
-            - docker-dev-registry
-            - nexus-dev-artifactory
-
-  # ------------------------------------------------
-  # 2. Compile new tarball - non-develop branches
-  # ------------------------------------------------
-
-  compile-non-develop-workflow:
-    when:
-      and:
-        - << pipeline.parameters.compile_tarball >>
-        - not:
-            equal: [<< pipeline.git.branch >>, "develop"]
-
-    jobs:
-      - checkout:
-          context:
-            - docker-dev-registry
-            - nexus-dev-artifactory
-
-      - compile_onlyoffice_tarball:
-          requires:
-            - checkout
-          context:
-            - docker-dev-registry
-            - nexus-dev-artifactory
-            - oracle
-            - onlyoffice-compile-oci
-
-      - package:
-          name: build_u24_non_develop
-          os: ubuntu-24.04
-          platform: u24
-          use_compiled_tarball: "true"
-          requires: [compile_onlyoffice_tarball]
-          context: [docker-dev-registry]
-
-      - package:
-          name: build_u22_non_develop
-          os: ubuntu-22.04
-          platform: u22
-          use_compiled_tarball: "true"
-          requires: [compile_onlyoffice_tarball]
-          context: [docker-dev-registry]
-
-      - package:
-          name: build_u20_non_develop
-          os: ubuntu-20.04
-          platform: u20
-          use_compiled_tarball: "true"
-          requires: [compile_onlyoffice_tarball]
-          context: [docker-dev-registry]
-
-      - package:
-          name: build_c9_non_develop
-          os: centos-9
-          platform: c9
-          use_compiled_tarball: "true"
-          requires: [compile_onlyoffice_tarball]
-          context: [docker-dev-registry]
-
-      - package:
-          name: build_c8_non_develop
-          os: centos-8
-          platform: c8
-          use_compiled_tarball: "true"
-          requires: [compile_onlyoffice_tarball]
-          context: [docker-dev-registry]
-
-      - hold_s3_pkg_upload:
-          type: approval
-          requires:
-            - build_u24_non_develop
-            - build_u22_non_develop
-            - build_u20_non_develop
-            - build_c9_non_develop
-            - build_c8_non_develop
-
-      - upload_pkg_to_oci_s3:
-          requires: [hold_s3_pkg_upload]
-          context: [oracle]
-
-  # ------------------------------------------------
-  # 3. Existing tarball - develop branch
+  # Develop branch - automatic tarball preparation
   # ------------------------------------------------
 
   develop-workflow:
     when:
       and:
-        - not: << pipeline.parameters.compile_tarball >>
         - equal: [<< pipeline.git.branch >>, "develop"]
 
     jobs:
@@ -585,13 +369,14 @@ workflows:
             - docker-dev-registry
             - nexus-dev-artifactory
 
-      - fetch_onlyoffice_tarball:
+      - prepare_onlyoffice_tarball:
           requires:
             - checkout
           context:
             - docker-dev-registry
             - nexus-dev-artifactory
             - oracle
+            - onlyoffice-compile-oci
 
       - package:
           name: build_u24
@@ -599,7 +384,7 @@ workflows:
           platform: u24
           release: "~develop-snapshot"
           compare_bin_files: true
-          requires: [fetch_onlyoffice_tarball]
+          requires: [prepare_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
@@ -608,7 +393,7 @@ workflows:
           platform: u22
           release: "~develop-snapshot"
           compare_bin_files: true
-          requires: [fetch_onlyoffice_tarball]
+          requires: [prepare_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
@@ -617,7 +402,7 @@ workflows:
           platform: u20
           release: "~develop-snapshot"
           compare_bin_files: true
-          requires: [fetch_onlyoffice_tarball]
+          requires: [prepare_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
@@ -625,7 +410,7 @@ workflows:
           os: centos-9
           platform: c9
           release: "_develop_snapshot"
-          requires: [fetch_onlyoffice_tarball]
+          requires: [prepare_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
@@ -633,7 +418,7 @@ workflows:
           os: centos-8
           platform: c8
           release: "_develop_snapshot"
-          requires: [fetch_onlyoffice_tarball]
+          requires: [prepare_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - hold_nexus_push:
@@ -652,13 +437,12 @@ workflows:
             - nexus-dev-artifactory
 
   # ------------------------------------------------
-  # 4. Existing tarball - non-develop branches
+  # Non-develop branches - automatic tarball preparationes
   # ------------------------------------------------
 
   non-develop-workflow:
     when:
       and:
-        - not: << pipeline.parameters.compile_tarball >>
         - not:
             equal: [<< pipeline.git.branch >>, "develop"]
 
@@ -668,47 +452,48 @@ workflows:
             - docker-dev-registry
             - nexus-dev-artifactory
 
-      - fetch_onlyoffice_tarball:
+      - prepare_onlyoffice_tarball:
           requires:
             - checkout
           context:
             - docker-dev-registry
             - nexus-dev-artifactory
             - oracle
+            - onlyoffice-compile-oci
 
       - package:
           name: build_u24_non_develop
           os: ubuntu-24.04
           platform: u24
-          requires: [fetch_onlyoffice_tarball]
+          requires: [prepare_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
           name: build_u22_non_develop
           os: ubuntu-22.04
           platform: u22
-          requires: [fetch_onlyoffice_tarball]
+          requires: [prepare_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
           name: build_u20_non_develop
           os: ubuntu-20.04
           platform: u20
-          requires: [fetch_onlyoffice_tarball]
+          requires: [prepare_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
           name: build_c9_non_develop
           os: centos-9
           platform: c9
-          requires: [fetch_onlyoffice_tarball]
+          requires: [prepare_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
           name: build_c8_non_develop
           os: centos-8
           platform: c8
-          requires: [fetch_onlyoffice_tarball]
+          requires: [prepare_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - hold_s3_pkg_upload:
