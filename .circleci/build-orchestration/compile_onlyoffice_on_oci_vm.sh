@@ -13,7 +13,7 @@ TF_REPO_DIR="${TMPDIR:-/tmp}/zm-terraform-poc-${BUILD_ID}"
 SSH_DIR="${TMPDIR:-/tmp}/onlyoffice-ssh-${BUILD_ID}"
 REMOTE_DIR="/tmp/onlyoffice-compile-${BUILD_ID}"
 MODULE_DIR="${TF_REPO_DIR}/oci_terraform/onlyoffice_compilation_vm"
-TF_REPO_BRANCH="${TF_REPO_BRANCH:-test}"
+TF_REPO_BRANCH="${TF_REPO_BRANCH:-ZCICD-50}"
 TERRAFORM_VERSION="1.9.8"
 
 OCI_KEY_FILE="${SSH_DIR}/oci_api_key.pem"
