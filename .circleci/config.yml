@@ -72,38 +72,49 @@ jobs:
             - zm-nexus
 
   # -------------------------------------------------
-  # Automatically reuse or compile a tarball
-  # --------------------------------------------------
+  # Reuse existing or compile a new OnlyOffice tarball
+  # -------------------------------------------------
 
-  prepare_onlyoffice_tarball:
+  reuse_or_compile_onlyoffice_tarball:
     working_directory: ~/zm-onlyoffice
+
     executor:
       name: base
       os: ubuntu-22.04
+
     environment:
       FORCE_COMPILE: "<< pipeline.parameters.compile_tarball >>"
       ONLYOFFICE_VERSION_OVERRIDE: "<< pipeline.parameters.override_version_tag >>"
       SERVER_BRANCH_OVERRIDE: "<< pipeline.parameters.server_branch >>"
+
     steps:
       - attach_workspace:
           at: ..
+
       - run:
           name: Reuse or compile OnlyOffice tarball
           no_output_timeout: 10h
           command: |
             set -euo pipefail
+
             bash .circleci/build-orchestration/circleci_tarball_router.sh prepare \
               "<< pipeline.git.base_revision >>" \
               "$FORCE_COMPILE" \
               "$ONLYOFFICE_VERSION_OVERRIDE" \
               "$SERVER_BRANCH_OVERRIDE"
+
       - store_artifacts:
           path: build/dist_tarball
           destination: onlyoffice-tarball
+
       - persist_to_workspace:
           root: ..
           paths:
             - zm-onlyoffice/build/dist_tarball
+
+  # -------------------------------------------------
+  # Build platform packages
+  # -------------------------------------------------
 
   package:
     parameters:
@@ -235,9 +246,9 @@ jobs:
           paths:
             - zm-onlyoffice/build/dist_workspace
 
-  # --------------------------------------------------
+  # -------------------------------------------------
   # Publish develop packages to Nexus
-  # --------------------------------------------------
+  # -------------------------------------------------
 
   publish_packages:
     working_directory: ~/zm-onlyoffice
@@ -282,9 +293,9 @@ jobs:
             bash ../zm-nexus/scripts/publish-packages-to-nexus.sh \
               build/dist_flat
 
-  # --------------------------------------------------
+  # -------------------------------------------------
   # Upload non-develop packages to OCI Object Storage
-  # --------------------------------------------------
+  # -------------------------------------------------
 
   upload_pkg_to_oci_s3:
     working_directory: ~/zm-onlyoffice
@@ -354,9 +365,9 @@ jobs:
 workflows:
   version: 2
 
-  # ------------------------------------------------
-  # Develop branch - automatic tarball preparation
-  # ------------------------------------------------
+  # -------------------------------------------------
+  # Develop branch
+  # -------------------------------------------------
 
   develop-workflow:
     when:
@@ -369,7 +380,7 @@ workflows:
             - docker-dev-registry
             - nexus-dev-artifactory
 
-      - prepare_onlyoffice_tarball:
+      - reuse_or_compile_onlyoffice_tarball:
           requires:
             - checkout
           context:
@@ -384,7 +395,7 @@ workflows:
           platform: u24
           release: "~develop-snapshot"
           compare_bin_files: true
-          requires: [prepare_onlyoffice_tarball]
+          requires: [reuse_or_compile_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
@@ -393,7 +404,7 @@ workflows:
           platform: u22
           release: "~develop-snapshot"
           compare_bin_files: true
-          requires: [prepare_onlyoffice_tarball]
+          requires: [reuse_or_compile_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
@@ -402,7 +413,7 @@ workflows:
           platform: u20
           release: "~develop-snapshot"
           compare_bin_files: true
-          requires: [prepare_onlyoffice_tarball]
+          requires: [reuse_or_compile_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
@@ -410,7 +421,7 @@ workflows:
           os: centos-9
           platform: c9
           release: "_develop_snapshot"
-          requires: [prepare_onlyoffice_tarball]
+          requires: [reuse_or_compile_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
@@ -418,7 +429,7 @@ workflows:
           os: centos-8
           platform: c8
           release: "_develop_snapshot"
-          requires: [prepare_onlyoffice_tarball]
+          requires: [reuse_or_compile_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - hold_nexus_push:
@@ -436,9 +447,9 @@ workflows:
             - docker-dev-registry
             - nexus-dev-artifactory
 
-  # -------------------------------------------------------
-  # Non-develop branches - automatic tarball compilation
-  # -------------------------------------------------------
+  # -------------------------------------------------
+  # Non-develop branches
+  # -------------------------------------------------
 
   non-develop-workflow:
     when:
@@ -452,7 +463,7 @@ workflows:
             - docker-dev-registry
             - nexus-dev-artifactory
 
-      - prepare_onlyoffice_tarball:
+      - reuse_or_compile_onlyoffice_tarball:
           requires:
             - checkout
           context:
@@ -465,35 +476,35 @@ workflows:
           name: build_u24_non_develop
           os: ubuntu-24.04
           platform: u24
-          requires: [prepare_onlyoffice_tarball]
+          requires: [reuse_or_compile_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
           name: build_u22_non_develop
           os: ubuntu-22.04
           platform: u22
-          requires: [prepare_onlyoffice_tarball]
+          requires: [reuse_or_compile_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
           name: build_u20_non_develop
           os: ubuntu-20.04
           platform: u20
-          requires: [prepare_onlyoffice_tarball]
+          requires: [reuse_or_compile_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
           name: build_c9_non_develop
           os: centos-9
           platform: c9
-          requires: [prepare_onlyoffice_tarball]
+          requires: [reuse_or_compile_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - package:
           name: build_c8_non_develop
           os: centos-8
           platform: c8
-          requires: [prepare_onlyoffice_tarball]
+          requires: [reuse_or_compile_onlyoffice_tarball]
           context: [docker-dev-registry]
 
       - hold_s3_pkg_upload:
