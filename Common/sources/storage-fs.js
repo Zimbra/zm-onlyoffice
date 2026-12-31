@@ -50,7 +50,13 @@ let wopiSrcCached;
 
 function getFilePath(storageCfg, strPath) {
   const storageFolderPath = storageCfg.fs.folderPath;
-  return path.join(storageFolderPath, strPath);
+  const filePath = path.join(storageFolderPath, strPath);
+  //refuse any path that resolves outside the storage folder
+  const relative = path.relative(path.resolve(storageFolderPath), path.resolve(filePath));
+  if ('..' === relative || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+    throw new Error('storage path is outside the storage folder');
+  }
+  return filePath;
 }
 function getOutputPath(strPath) {
   return strPath.replace(/\\/g, '/');

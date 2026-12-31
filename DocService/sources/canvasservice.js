@@ -355,6 +355,15 @@ function changeFormatByOrigin(ctx, row, format) {
   }
   return format;
 }
+//file names and save keys can come from the request, so only plain names are accepted
+const RE_SAVE_FILENAME = /^[A-Za-z0-9]+\.[A-Za-z0-9]+$/;
+const RE_SAVE_KEY = /^[A-Za-z0-9_-]*$/;
+function checkSaveNames(cmd, filename) {
+  const saveKey = cmd.getSaveKey();
+  if (!RE_SAVE_FILENAME.test(filename) || (saveKey && !RE_SAVE_KEY.test(saveKey))) {
+    throw new Error('invalid file name or save key');
+  }
+}
 function* saveParts(ctx, cmd, filename) {
   var result = false;
   var saveType = cmd.getSaveType();
@@ -363,6 +372,7 @@ function* saveParts(ctx, cmd, filename) {
     let saveIndex = parseInt(cmd.getSaveIndex()) || 1;//prevent path traversal
     filename = pathModule.basename(filename, ext) + saveIndex + ext;
   }
+  checkSaveNames(cmd, filename);
   if ((SAVE_TYPE_PART_START === saveType || SAVE_TYPE_COMPLETE_ALL === saveType) && !cmd.getSaveKey()) {
     yield* addRandomKeyTaskCmd(ctx, cmd);
   }
