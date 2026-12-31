@@ -92,7 +92,7 @@ jobs:
           at: ..
 
       - run:
-          name: Reuse or compile OnlyOffice tarball
+          name: Fetch existing tarball from OCI-S3 or Build new tarball
           no_output_timeout: 10h
           command: |
             set -euo pipefail
