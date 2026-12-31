@@ -436,9 +436,9 @@ workflows:
             - docker-dev-registry
             - nexus-dev-artifactory
 
-  # ------------------------------------------------
-  # Non-develop branches - automatic tarball preparationes
-  # ------------------------------------------------
+  # -------------------------------------------------------
+  # Non-develop branches - automatic tarball compilation
+  # -------------------------------------------------------
 
   non-develop-workflow:
     when:
