@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+die() {
+  echo "onlyoffice-build: ERROR: $*" >&2
+  exit 1
+}
+
 # Usage: build_onlyoffice_tarball.sh [version] [target_os] [architecture] [server_branch]
 
 if [[ -f release.env ]]; then
@@ -14,36 +19,28 @@ ARCH="${3:-linux_64}"
 SERVER_BRANCH="${4:-${ZIMBRA_SERVER_BRANCH:-}}"
 
 if [[ -z "$VERSION" ]]; then
-  echo "onlyoffice-build: ERROR: version is missing, set ONLYOFFICE_VERSION in release.env" >&2
-  exit 1
+  die "version is missing, set ONLYOFFICE_VERSION in release.env"
 fi
 SERVER_BRANCH="${SERVER_BRANCH:-release/${VERSION}}"
 
 if [[ ! "$VERSION" =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
-  echo "onlyoffice-build: ERROR: invalid version: ${VERSION}" >&2
-  exit 1
+  die "invalid version: ${VERSION}"
 fi
 
 if [[ ! "$TARGET_OS" =~ ^[a-zA-Z0-9._-]+$ ]]; then
-  echo "onlyoffice-build: ERROR: invalid target OS: ${TARGET_OS}" >&2
-  exit 1
+  die "invalid target OS: ${TARGET_OS}"
 fi
 
 if [[ "$ARCH" != "linux_64" ]]; then
-  echo "onlyoffice-build: ERROR: only linux_64 is supported, got: ${ARCH}" >&2
-  exit 1
+  die "only linux_64 is supported, got: ${ARCH}"
 fi
 
 if ! git check-ref-format --branch "$SERVER_BRANCH" >/dev/null 2>&1; then
-  echo "onlyoffice-build: ERROR: invalid server branch: ${SERVER_BRANCH}" >&2
-  exit 1
+  die "invalid server branch: ${SERVER_BRANCH}"
 fi
 
 for cmd in git docker python3 tar sha256sum awk tee tail grep curl; do
-  command -v "$cmd" >/dev/null 2>&1 || {
-    echo "onlyoffice-build: ERROR: required command not found: ${cmd}" >&2
-    exit 1
-  }
+  command -v "$cmd" >/dev/null 2>&1 || die "required command not found: ${cmd}"
 done
 
 : "${OCI_PAR_URL:?onlyoffice-build: OCI_PAR_URL is required to upload the tarball}"
@@ -80,7 +77,7 @@ record_disk_usage() {
       NR > 1 && !seen[$1]++ {
         print ts, $1, $2, $3, $4
       }
-    ' | tee -a "$DISK_METRICS_FILE" || true
+    ' | tee -a "$DISK_METRICS_FILE" >/dev/null || true
 }
 
 disk_monitor() {
@@ -118,7 +115,6 @@ stop_disk_monitor() {
   fi
 }
 
-
 cleanup() {
   stop_disk_monitor || true
   [[ -n "$HEARTBEAT_PID" ]] && kill "$HEARTBEAT_PID" 2>/dev/null || true
@@ -128,7 +124,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "=== Initial disk usage ==="
 record_disk_usage
 disk_monitor &
 DISK_MONITOR_PID=$!
@@ -153,7 +148,6 @@ fi
 
 git clone --depth 1 --branch "$VERSION" \
   https://github.com/ONLYOFFICE/build_tools.git "$BUILD_TOOLS_DIR"
-echo "onlyoffice-build: build_tools commit=$(git -C "$BUILD_TOOLS_DIR" rev-parse HEAD)"
 
 git clone --depth 1 --no-tags --single-branch --branch "$SERVER_BRANCH" \
   https://github.com/Zimbra/zm-onlyoffice.git "$SERVER_DIR"
@@ -164,7 +158,6 @@ if [[ "$SERVER_COMMIT_ACTUAL" != "$SERVER_COMMIT_EXPECTED" ]]; then
   echo "onlyoffice-build: expected=${SERVER_COMMIT_EXPECTED} actual=${SERVER_COMMIT_ACTUAL}" >&2
   exit 1
 fi
-echo "onlyoffice-build: server commit=${SERVER_COMMIT_ACTUAL}"
 
 # Compatibility patches, applied only to the temporary build_tools checkout.
 python3 - "$BUILD_TOOLS_DIR/scripts/base.py" "$SERVER_BRANCH" <<'PY'
@@ -330,13 +323,11 @@ echo "onlyoffice-build: building builder image"
 docker build --pull -t "$IMAGE_NAME" "$BUILD_TOOLS_DIR"
 
 check_min_version() {
-  local name="$1" command="$2" minimum="$3" version
-  version="$(docker run --rm "$IMAGE_NAME" bash -lc "$command")"
+  local name="$1" version_command="$2" minimum="$3" version
+  version="$(docker run --rm "$IMAGE_NAME" bash -lc "$version_command")"
   if ! docker run --rm "$IMAGE_NAME" dpkg --compare-versions "$version" ge "$minimum"; then
-    echo "onlyoffice-build: ERROR: builder ${name} ${version} is older than ${minimum}" >&2
-    exit 1
+    die "builder ${name} ${version} is older than ${minimum}"
   fi
-  echo "onlyoffice-build: builder ${name} version=${version}"
 }
 
 check_min_version git "git --version | awk '{print \$3}'" 2.46.0
@@ -364,7 +355,7 @@ heartbeat() {
 heartbeat &
 HEARTBEAT_PID=$!
 
-echo "onlyoffice-build: compiling, full log is kept in a temporary file"
+echo "onlyoffice-build: compiling"
 
 if ! docker exec "$CONTAINER_NAME" bash -lc \
   "cd /build_tools/tools/linux && python3 -u ./automate.py server --branch=tags/${VERSION}" \
@@ -430,8 +421,6 @@ fi
 kill "$HEARTBEAT_PID" 2>/dev/null || true
 HEARTBEAT_PID=""
 
-echo "onlyoffice-build: compilation finished"
-tail -n 30 "$BUILD_LOG"
 
 SERVER_COMMIT_BUILT="$(docker exec "$CONTAINER_NAME" git -C /server rev-parse HEAD)"
 if [[ "$SERVER_COMMIT_BUILT" != "$SERVER_COMMIT_EXPECTED" ]]; then
@@ -439,29 +428,33 @@ if [[ "$SERVER_COMMIT_BUILT" != "$SERVER_COMMIT_EXPECTED" ]]; then
   exit 1
 fi
 
-HOST_OUTPUT="${BUILD_DIR}/documentserver"
-mkdir -p "$HOST_OUTPUT"
-docker cp "${CONTAINER_NAME}:/build_tools/out/${ARCH}/onlyoffice/documentserver/." "$HOST_OUTPUT/"
+package_tarball() {
+  HOST_OUTPUT="${BUILD_DIR}/documentserver"
+  mkdir -p "$HOST_OUTPUT"
+  docker cp "${CONTAINER_NAME}:/build_tools/out/${ARCH}/onlyoffice/documentserver/." "$HOST_OUTPUT/"
 
-if [[ ! -s "${HOST_OUTPUT}/server/DocService/docservice" ]]; then
-  echo "onlyoffice-build: ERROR: docservice binary is missing or empty" >&2
-  exit 1
-fi
+  if [[ ! -s "${HOST_OUTPUT}/server/DocService/docservice" ]]; then
+    echo "onlyoffice-build: ERROR: docservice binary is missing or empty" >&2
+    exit 1
+  fi
 
-PACKAGE_ROOT="${BUILD_DIR}/zimbra-onlyoffice"
-mkdir -p "$PACKAGE_ROOT"
-cp -a "$HOST_OUTPUT" "${PACKAGE_ROOT}/documentserver"
-cp -a "${REPO_DIR}/bin" "${PACKAGE_ROOT}/bin"
+  PACKAGE_ROOT="${BUILD_DIR}/zimbra-onlyoffice"
+  mkdir -p "$PACKAGE_ROOT"
+  cp -a "$HOST_OUTPUT" "${PACKAGE_ROOT}/documentserver"
+  cp -a "${REPO_DIR}/bin" "${PACKAGE_ROOT}/bin"
 
-tar -czf "${OUT_DIR}/${TARBALL_NAME}" -C "$BUILD_DIR" zimbra-onlyoffice
+  tar -czf "${OUT_DIR}/${TARBALL_NAME}" -C "$BUILD_DIR" zimbra-onlyoffice
 
-tar -tzf "${OUT_DIR}/${TARBALL_NAME}" > "${BUILD_DIR}/tarball.contents"
-grep -Fx 'zimbra-onlyoffice/bin/zmonlyofficeconfig' "${BUILD_DIR}/tarball.contents" >/dev/null
-grep -Fx 'zimbra-onlyoffice/documentserver/server/DocService/docservice' \
-  "${BUILD_DIR}/tarball.contents" >/dev/null
+  tar -tzf "${OUT_DIR}/${TARBALL_NAME}" > "${BUILD_DIR}/tarball.contents"
+  grep -Fx 'zimbra-onlyoffice/bin/zmonlyofficeconfig' "${BUILD_DIR}/tarball.contents" >/dev/null
+  grep -Fx 'zimbra-onlyoffice/documentserver/server/DocService/docservice' \
+    "${BUILD_DIR}/tarball.contents" >/dev/null
 
-(cd "$OUT_DIR" && sha256sum "$TARBALL_NAME" > "${TARBALL_NAME}.sha256")
-ls -lh "${OUT_DIR}/${TARBALL_NAME}"
+  (cd "$OUT_DIR" && sha256sum "$TARBALL_NAME" > "${TARBALL_NAME}.sha256")
+  ls -lh "${OUT_DIR}/${TARBALL_NAME}"
+}
+
+package_tarball
 
 BRANCH_KEY="$(python3 -c 'import sys, urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$CIRCLE_BRANCH")"
 DEST_PATH="Zimbra/zm-onlyoffice/${BRANCH_KEY}/${VERSION}/${TARBALL_NAME}"
@@ -469,7 +462,5 @@ DEST_PATH="Zimbra/zm-onlyoffice/${BRANCH_KEY}/${VERSION}/${TARBALL_NAME}"
 echo "onlyoffice-build: uploading ${DEST_PATH}"
 for file in "$TARBALL_NAME" "${TARBALL_NAME}.sha256"; do
   curl --fail --silent --show-error --path-as-is \
-    --upload-file "${OUT_DIR}/${file}" "${OCI_PAR_URL%/}/Zimbra/zm-onlyoffice/${BRANCH_KEY}/${VERSION}/${file}"
+    --upload-file "${OUT_DIR}/${file}" "${OCI_PAR_URL%/}/${DEST_PATH%/*}/${file}"
 done
-
-echo "onlyoffice-build: completed"
